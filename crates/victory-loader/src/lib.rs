@@ -34,6 +34,8 @@ pub mod prepare;
 pub(crate) mod publish;
 pub mod resolution;
 pub mod resolve;
+#[cfg(windows)]
+pub mod watchdog;
 // The sampling profiler and the stack walks it uses: in every build, as
 // nothing runs unless `VICTORY_PROFILE` (or `VICTORY_STACKS`) is set.
 #[cfg(windows)]
