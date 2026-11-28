@@ -33,6 +33,8 @@ diagnostics = [
     "victory-loader/diagnostics",
     "victory-shader/diagnostics",
 ]
+# Pass the optional allocator through to victory-gpu.
+mimalloc = ["victory-hle/mimalloc"]
 
 [lints]
 workspace = true

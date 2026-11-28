@@ -56,6 +56,8 @@ tempfile.workspace = true
 [features]
 # Debugging switches (scripted keys and the like).
 diagnostics = ["victory-gpu/diagnostics", "victory-loader/diagnostics", "dep:windows", "dep:windows-core"]
+# Pass the optional allocator through to victory-gpu.
+mimalloc = ["victory-gpu/mimalloc"]
 
 [lints]
 workspace = true
