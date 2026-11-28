@@ -3332,7 +3332,8 @@ impl State {
             // title paints all the time through another view of their pages
             // (all their blocks are shown at other addresses too), and each
             // was shown four frames late, over and over.
-            let mut again_in = RECHECK_FRAMES[0];
+            let mut again_in =
+                crate::texture::look_cadence::recheck_wait(0, took, &RECHECK_FRAMES).unwrap_or(RECHECK_FRAMES[0]);
             // What the queue knew of it when the slots due were taken, while
             // its marks say it holds the write handed out still; else (or with
             // `VICTORY_QUEUE_BATCH=0`) asked now.
@@ -3343,7 +3344,9 @@ impl State {
             if let Some((at, len, print, looks, uploaded)) = checked {
                 // `VICTORY_HEAP_WORKER=1`: read on our thread; the slot
                 // stays due until a later pass has the answer.
-                let last = RECHECK_FRAMES.get(usize::from(looks) + 1).is_none();
+                let next_wait =
+                    crate::texture::look_cadence::recheck_wait(usize::from(looks) + 1, took, &RECHECK_FRAMES);
+                let last = next_wait.is_none();
                 let look = if crate::heap_worker::on() && !baking {
                     crate::heap_worker::look(at, len, uploaded, frame, last)
                 } else {
@@ -3358,7 +3361,7 @@ impl State {
                     crate::texture::slot_delta::on_unchanged(index);
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
                     outcome(slot_outcome::UNCHANGED);
-                    tells.tell(index, write, match RECHECK_FRAMES.get(usize::from(looks) + 1) {
+                    tells.tell(index, write, match next_wait {
                         Some(wait) => Told::Recheck(frame + wait, (at, len), print, looks + 1, uploaded),
                         None => Told::Done(None),
                     });
