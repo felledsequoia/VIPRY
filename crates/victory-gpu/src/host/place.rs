@@ -258,6 +258,7 @@ impl HostList {
         }));
         deferred.title_written();
         self.changed_something();
+        self.clear_gpu_dirty();
         true
     }
 

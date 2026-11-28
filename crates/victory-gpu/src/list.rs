@@ -21,6 +21,8 @@ use crate::resource::PAGEABLE_IIDS;
 #[cfg(windows)]
 pub(crate) mod dedup_barriers;
 #[cfg(windows)]
+mod barrier_need;
+#[cfg(windows)]
 mod smart_barriers;
 #[cfg(windows)]
 pub(crate) mod thin;
@@ -897,6 +899,9 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             };
             // SAFETY: an open list and live resources.
             unsafe { list.list.barriers(host) };
+            if host.iter().any(|b| b.Type == windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER_TYPE_UAV) {
+                list.clear_gpu_dirty();
+            }
         }
     }
     0
@@ -1040,6 +1045,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
             // SAFETY: an open list and live textures.
             unsafe { list.list.CopyResource(to, from) };
+            list.mark_gpu_work();
         } else if let (Some((to, a)), Some((from, b))) = (
             crate::resource::buffer_bytes(dst),
             crate::resource::buffer_bytes(src),
@@ -1269,6 +1275,7 @@ extern "system" fn copy_texture_region(
                 host_box,
             )
         };
+        list.mark_gpu_work();
     }
     #[cfg(not(windows))]
     let _ = (this, dst, x, y, z, src, source_box);
@@ -1334,6 +1341,7 @@ fn read_back(
         list.list
             .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
     };
+    list.mark_gpu_work();
     list.defer_read_back(buffer, data, [row as usize, rows as usize, pitch as usize]);
     Ok(())
 }
@@ -1395,6 +1403,7 @@ extern "system" fn resolve(
             if (a.Width, a.Height) == (b.Width, b.Height) {
                 list.list
                     .ResolveSubresource(to, dst_sub, from, src_sub, format);
+                list.mark_gpu_work();
             } else if let Ok(list1) = list.list.cast::<ID3D12GraphicsCommandList1>() {
                 // The console clips a larger source to the destination.
                 let rect = RECT {
@@ -1414,6 +1423,7 @@ extern "system" fn resolve(
                     format,
                     D3D12_RESOLVE_MODE_AVERAGE,
                 );
+                list.mark_gpu_work();
             }
         }
     }
@@ -1470,6 +1480,7 @@ extern "system" fn clear_rtv(
             }
             list.list.ClearRenderTargetView(rtv, color, rects);
         }
+        list.mark_gpu_work();
     }
     #[cfg(not(windows))]
     let _ = (this, handle, color, count, rects);
@@ -1517,6 +1528,7 @@ extern "system" fn clear_dsv(
             list.list
                 .ClearDepthStencilView(dsv, D3D12_CLEAR_FLAGS(flags as i32 & 3), depth, stencil, rects)
         };
+        list.mark_gpu_work();
     }
     #[cfg(not(windows))]
     let _ = (this, handle, flags, depth, stencil, count, rects);
@@ -2236,6 +2248,12 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
         && smart_barriers::groups_need_uav(count, groups)
         && let Some(list) = host_list(this)
     {
+        if barrier_need::on() {
+            let need = barrier_need::groups_need(count, groups);
+            if !barrier_need::should_emit(need, list.uav_dirty(), list.work_dirty()) {
+                return;
+            }
+        }
         use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
         let mut emit = true;
         with_state(this, |_, state| emit = state.try_sync());
@@ -2246,6 +2264,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
         let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
         // SAFETY: an open list.
         unsafe { list.list.barriers(&[barrier]) };
+        list.clear_gpu_dirty();
     }
     #[cfg(not(windows))]
     let _ = (this, count);

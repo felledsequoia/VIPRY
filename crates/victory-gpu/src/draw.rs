@@ -3907,7 +3907,7 @@ impl State {
         }
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
-        self.buffers_written();
+        self.buffers_written(list);
         if let Some(began) = timed {
             crate::memory::builder_time(2, began);
         }
@@ -4462,7 +4462,7 @@ impl State {
                         // SAFETY: an open list with everything set.
                         None => unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) },
                     }
-                    self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
+                    self.drew(list, crate::pipeline::host_pipeline(self.pipeline as This));
                     self.mesh_scissor(list, false);
                     DRAWN.fetch_add(1, Ordering::Relaxed);
                     true
@@ -4972,7 +4972,7 @@ impl State {
                     scissors(list, &self.scissors);
                 }
             }
-            self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
+            self.drew(list, crate::pipeline::host_pipeline(self.pipeline as This));
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
         if !ran {
@@ -5410,7 +5410,7 @@ impl State {
                 list.list
                     .DrawIndexedInstanced(indices, instances, first, base, first_instance)
             };
-            self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
+            self.drew(list, crate::pipeline::host_pipeline(self.pipeline as This));
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
         if !ran {
@@ -5426,8 +5426,9 @@ impl State {
 impl State {
     /// Shaders that can write buffers were recorded: arguments may be others
     /// from here on.
-    fn buffers_written(&mut self) {
+    fn buffers_written(&mut self, list: &HostList) {
         self.uav_synced = false;
+        list.mark_uav_dirty();
         match &mut self.batch {
             Some(batch) if batches() == 2 => batch.wrote = true,
             batch => *batch = None,
@@ -5436,9 +5437,11 @@ impl State {
 
     /// A draw with the pipeline `p` was recorded (as [`State::buffers_written`]
     /// if its shaders can store to buffers).
-    fn drew(&mut self, p: Option<&HostPipeline>) {
+    fn drew(&mut self, list: &HostList, p: Option<&HostPipeline>) {
         self.uav_synced = false;
+        list.mark_gpu_work();
         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
+            list.mark_uav_dirty();
             self.batch = None;
         }
     }
@@ -5633,7 +5636,7 @@ impl State {
             }
             #[cfg(feature = "diagnostics")]
             list.ran_indirect(p.pso.as_raw() as usize, &p.name, kind, max, &self.user);
-            self.drew(Some(p));
+            self.drew(list, Some(p));
             DRAWN.fetch_add(1, Ordering::Relaxed);
             return true;
         }
@@ -5854,9 +5857,9 @@ impl State {
         #[cfg(feature = "diagnostics")]
         list.ran_indirect(p.pso.as_raw() as usize, &p.name, kind, max, &self.user);
         if kind == DISPATCH {
-            self.buffers_written();
+            self.buffers_written(list);
         } else {
-            self.drew(Some(p));
+            self.drew(list, Some(p));
         }
         // The stand-in for reflections after the program that gives rays
         // that found nothing the sky (`crate::ambient`, `Role::Miss`): the

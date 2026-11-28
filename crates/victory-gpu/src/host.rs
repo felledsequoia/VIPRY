@@ -1309,6 +1309,11 @@ pub(crate) struct HostList {
     /// ([`HostList::leave_open`]): that reset finds nothing to undo. The
     /// list's title calls and epoch then, each plus one (0: not left open).
     left_open: [std::sync::atomic::AtomicU64; 2],
+    /// Whether shader UAV writes were recorded since the last global barrier.
+    uav_dirty: std::sync::atomic::AtomicBool,
+    /// Whether any GPU work (draw, dispatch, copy, resolve, clear) was
+    /// recorded since the last global barrier.
+    work_dirty: std::sync::atomic::AtomicBool,
     /// Counts the list in [`ALIVE`] while it lives.
     _alive: Counted,
     /// The texts of the markers `note_op` set, in order (for device-removed
@@ -4416,6 +4421,8 @@ impl Host {
                 upscale: std::sync::atomic::AtomicU64::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 left_open: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
+                uav_dirty: std::sync::atomic::AtomicBool::new(true),
+                work_dirty: std::sync::atomic::AtomicBool::new(true),
                 _alive: Counted::new(),
                 #[cfg(feature = "diagnostics")]
                 notes,
@@ -6896,6 +6903,8 @@ impl HostList {
         let left_open = self.still_left_open();
         self.changed_something();
         self.holding.store(false, Ordering::Relaxed);
+        self.uav_dirty.store(true, Ordering::Relaxed);
+        self.work_dirty.store(true, Ordering::Relaxed);
         *self.indirect_run.lock().unwrap_or_else(|e| e.into_inner()) = None;
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
@@ -6945,6 +6954,28 @@ impl HostList {
     /// refreshed.
     pub(crate) fn changed_something(&self) {
         self.epoch.store(next_epoch(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn mark_gpu_work(&self) {
+        self.work_dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn mark_uav_dirty(&self) {
+        self.uav_dirty.store(true, Ordering::Relaxed);
+        self.work_dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn clear_gpu_dirty(&self) {
+        self.uav_dirty.store(false, Ordering::Relaxed);
+        self.work_dirty.store(false, Ordering::Relaxed);
+    }
+
+    pub(crate) fn uav_dirty(&self) -> bool {
+        self.uav_dirty.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn work_dirty(&self) -> bool {
+        self.work_dirty.load(Ordering::Relaxed)
     }
 
     /// See [`HostList::changed_something`].
