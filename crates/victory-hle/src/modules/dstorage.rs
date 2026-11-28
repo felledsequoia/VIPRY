@@ -1787,6 +1787,13 @@ fn into_destination(
     Ok(())
 }
 
+/// Whether DirectStorage notifies the GPU texture queue when it finishes
+/// writing physical pages (`VICTORY_DS_TELL_TEXTURES=1`; off by default).
+fn ds_tell_textures() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DS_TELL_TEXTURES").is_some_and(|v| v == "1"))
+}
+
 /// Runs `fill` on `len` bytes of `pages`, from `offset` into the first.
 fn into_pages(
     pages: &[usize],
@@ -1799,6 +1806,9 @@ fn into_pages(
     if let Some(mut window) = super::xmem::page_window(pages, offset, len) {
         let filled = fill(window.bytes()).map(drop);
         super::xmem::pages_written(pages, offset, len);
+        if ds_tell_textures() {
+            super::xmem::tell_textures(pages, offset, len);
+        }
         return filled;
     }
     let mut data = vec![0; len];
@@ -1820,6 +1830,9 @@ fn into_pages(
     }
     if written {
         super::xmem::pages_written(pages, offset, n);
+        if ds_tell_textures() {
+            super::xmem::tell_textures(pages, offset, n);
+        }
         if tries > 0 {
             tracing::info!(offset, len, tries, "dstorage: a destination's physical pages written after a retry");
         }

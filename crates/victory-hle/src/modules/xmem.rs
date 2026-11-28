@@ -1018,6 +1018,17 @@ pub(crate) fn pages_written(pages: &[usize], offset: usize, len: usize) {
     }
 }
 
+/// Notify the GPU texture queue that physical `pages` (`offset`, `len`) now
+/// hold fresh bytes written by DirectStorage (`VICTORY_DS_TELL_TEXTURES=1`).
+pub(crate) fn tell_textures(pages: &[usize], offset: usize, len: usize) {
+    if len == 0 {
+        return;
+    }
+    for (at, bytes) in shown_at(pages, offset, len) {
+        victory_gpu::texture_memory_remapped(at, bytes);
+    }
+}
+
 /// What the title's mapping calls cost since the last asking, for the
 /// streaming log, counted only while that log is on: calls, pages,
 /// milliseconds in all, the longest one's and waiting for the lock; the same
