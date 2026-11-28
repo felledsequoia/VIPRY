@@ -29,6 +29,8 @@
 //! - `constant:<level>`: the constant, as beloooo's fork has it.
 //!
 //! `VICTORY_AMBIENT_SHADE=<strength>,<radius in metres>` sets the creases.
+//! `VICTORY_AMBIENT_SETTLE=<time constant in ms>` makes the slow mean of the
+//! light follow the clock instead of moving 0.04 of the way a frame.
 //! `VICTORY_AMBIENT_ONCE=1`: one bounce of the title's own light, without the
 //! stand-in's light coming back to it ([`once`]).
 //!
@@ -45,6 +47,8 @@
 //! right after that program, the same estimate taken along the reflected
 //! direction ([`Role::Miss`]); the screen-space resolve that comes next
 //! still writes what it found over it.
+
+mod settle;
 
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
@@ -742,7 +746,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     }
     words[6] = views.depth_size[0];
     words[7] = views.depth_size[1];
-    words[8] = 0.04f32.to_bits();
+    words[8] = settle::follow(role == Role::Radiance).to_bits();
     let (least, most) = rt_band::bounds(crate::pipeline::builder_runs());
     words[9] = most.to_bits();
     words[12] = least.to_bits();
