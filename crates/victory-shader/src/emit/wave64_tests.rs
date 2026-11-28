@@ -1367,6 +1367,130 @@ fn a_first_lane_read_of_a_wave_alike_sum_under_a_wave_alike_loop() {
     eprintln!("ran on the hardware device: every console wave got the sum of the waves before it");
 }
 
+#[test]
+fn only_a_provably_empty_mask_needs_no_exchange_in_a_lane_branch() {
+    // Threads below s0 read both dwords of a scalar mask and store 1 + (lo | hi).
+    // XOR of EXEC with itself has zero bits in the full console wave, while OR
+    // with itself retains the dynamic EXEC bits of both host waves.
+    let lower_mask = |op, on| {
+        let native = native(&[
+            0x7D88_0000, // v_cmp_gt_u32 vcc, s0, v0
+            0xBE8C_246A, // s_and_saveexec_b64 s[12:13], vcc
+            0xBF88_0007, // s_cbranch_execz to the restore of EXEC
+            op,
+            0x7E0A_020E, // v_mov_b32 v5, s14
+            0x7E0C_020F, // v_mov_b32 v6, s15
+            0x380A_0D05, // v_or_b32 v5, v5, v6
+            0x4A0A_0A81, // v_add_nc_u32 v5, 1, v5
+            0x38 << 26 | 0x1C << 18,
+            0x80 << 24 | 2 << 16 | 5 << 8, // buffer_store_dword v5, off, s[8:11], 0
+            0xBEFE_040C, // s_mov_b64 exec, s[12:13]
+        ]);
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let previous = lower::zero_mask::TEST_ZERO_MASK.replace(Some(on));
+        let result = lowered(&native, &p, &HashSet::new());
+        lower::zero_mask::TEST_ZERO_MASK.set(previous);
+        result
+    };
+    const XOR_EXEC: u32 = 0x898E_7E7E; // s_xor_b64 s[14:15], exec, exec
+    let baseline = lower_mask(XOR_EXEC, false);
+    assert!(
+        matches!(baseline, Err(ShaderError::Unsupported { ref what, .. }) if what == &lower::DIVERGENT_MASK_EXCHANGE),
+        "{baseline:?}"
+    );
+    let dynamic = lower_mask(0x888E_7E7E, true); // s_or_b64 s[14:15], exec, exec
+    assert!(
+        matches!(&dynamic, Err(ShaderError::Unsupported { what, .. }) if what == &lower::DIVERGENT_MASK_EXCHANGE),
+        "{:?}",
+        dynamic.err()
+    );
+    let shader = lower_mask(XOR_EXEC, true).expect("empty mask");
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        let mut copy = shader.dxil.clone();
+        v.validate(&mut copy).expect("DXIL validation failed");
+    }
+    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for below in [1, 40] {
+        if let Some(actual) = on_the_card(&shader, [below, 0]) {
+            assert_eq!(actual, 1, "{below} active lanes");
+        }
+    }
+}
+
+/// A wave32 program with console lanes (`v_mbcnt`) in a 32 x 2 group: thread
+/// (x, y) stores 1 at dword 32y + x. Every dword must be written once.
+#[test]
+fn the_console_threads_of_a_two_dimensional_group_are_each_given_once() {
+    let words = [
+        0xD765_0003, // v_mbcnt_lo_u32_b32 v3, exec_lo, 0
+        0x0001_007E,
+        0x3408_0285, // v_lshlrev_b32 v4, 5, v1
+        0x4A08_0104, // v_add_nc_u32 v4, v4, v0
+        0x3408_0882, // v_lshlrev_b32 v4, 2, v4
+        0x7E0A_0281, // v_mov_b32 v5, 1
+        0x38 << 26 | 0x1C << 18 | 1 << 12,
+        0x80 << 24 | 2 << 16 | 5 << 8 | 4, // buffer_store_dword v5, v4, s[8:11], 0 offen
+    ];
+    let mut native = native_of(&words, false, 64);
+    native.io = StageIo::Cs(ComputeIo {
+        rsrc2: 5 << 1 | 1 << 11, // 5 user SGPRs, thread ids x and y in v0, v1
+        threads: [32, 2, 1],
+    });
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let lower_with = |ticket: bool| {
+        let previous = lower::tickets::TEST_TICKET.replace(Some(ticket));
+        let shader = lowered_on(&native, &p, &HashSet::new(), 32);
+        lower::tickets::TEST_TICKET.set(previous);
+        shader.expect("lower")
+    };
+    let shader = lower_with(true);
+    let old = lower_with(false);
+    assert_ne!(shader.dxil, old.dxil, "the counter is used for two host waves");
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        let mut copy = shader.dxil.clone();
+        v.validate(&mut copy).expect("DXIL validation failed");
+    }
+    if std::env::var_os("VICTORY_TEST_NO_GPU").is_some() {
+        eprintln!("skipping the hardware part of the ticket test");
+        return;
+    }
+    let Ok(host) = Host::new(false) else {
+        eprintln!("no SM 6.6 hardware device; not run");
+        return;
+    };
+    let run = |shader: &HostShader| -> Option<Vec<u32>> {
+        let (root, pso) = match host.compute_pipeline(shader) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("the hardware device does not take this program: {e}; not run");
+                return None;
+            }
+        };
+        let ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+        let out = host
+            .dispatch(
+                &root,
+                &pso,
+                &Dispatch {
+                    roots: vec![(0, Root::Constants(ud))],
+                    views: &[View::RawUav(64)],
+                    samplers: &[],
+                    groups: [1, 1, 1],
+                },
+            )
+            .unwrap_or_else(|e| panic!("dispatch failed: {e}"));
+        Some(out[0][..64].to_vec())
+    };
+    let Some(got) = run(&shader) else { return };
+    let missing: Vec<usize> = (0..64).filter(|&i| got[i] != 1).collect();
+    assert!(missing.is_empty(), "dwords not written once: {missing:?}");
+    if let Some(before) = run(&old) {
+        let written = before.iter().filter(|&&d| d == 1).count();
+        eprintln!("the old rounding on this device: {written} of 64 dwords written");
+    }
+}
+
 #[path = "paired_tests.rs"]
 mod paired;
 
