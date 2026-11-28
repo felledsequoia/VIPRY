@@ -457,7 +457,11 @@ fn sweep() {
     if crate::residency::pressured() {
         trim_spare_chunks();
     }
-    crate::pool::room(host().and_then(|h| h.video_memory()));
+    let vram = host().and_then(|h| h.video_memory());
+    if vram.is_some_and(|[budget, used, ..]| used >= budget / 100 * 90) {
+        crate::shadow::window_card_spare::clear();
+    }
+    crate::pool::room(vram);
     crate::pipeline::trim_library();
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();
@@ -1956,9 +1960,9 @@ impl Drop for Counted {
 
 /// A chunk of upload memory for lists' scratch data: the buffer, its
 /// mapping.
-struct Chunk {
-    buffer: ID3D12Resource,
-    data: usize,
+pub(super) struct Chunk {
+    pub(super) buffer: ID3D12Resource,
+    pub(super) data: usize,
 }
 
 // SAFETY: a D3D12 resource (free-threaded) and its persistent mapping,
@@ -2008,18 +2012,18 @@ fn scratch_pool() -> bool {
 
 /// Things of some sizes that nothing holds now, kept for whoever next asks
 /// for one of the same size.
-struct Spare<T> {
-    kept: Vec<(T, u64)>,
-    bytes: u64,
+pub(super) struct Spare<T> {
+    pub(super) kept: Vec<(T, u64)>,
+    pub(super) bytes: u64,
 }
 
 impl<T> Spare<T> {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Spare { kept: Vec::new(), bytes: 0 }
     }
 
     /// A kept thing of `size` bytes, the one given last.
-    fn take(&mut self, size: u64) -> Option<T> {
+    pub(super) fn take(&mut self, size: u64) -> Option<T> {
         let at = self.kept.iter().rposition(|(_, s)| *s == size)?;
         self.bytes -= size;
         Some(self.kept.remove(at).0)
@@ -2027,7 +2031,7 @@ impl<T> Spare<T> {
 
     /// Keeps `thing` (`size` bytes) unless that takes the kept bytes past
     /// `most`: then it comes back.
-    fn give(&mut self, thing: T, size: u64, most: u64) -> Option<T> {
+    pub(super) fn give(&mut self, thing: T, size: u64, most: u64) -> Option<T> {
         if self.bytes + size > most {
             return Some(thing);
         }
@@ -2121,6 +2125,8 @@ fn trim_spare_chunks() {
     ALIVE[3].fetch_sub(count, Ordering::Relaxed);
     ALIVE[4].fetch_sub(bytes, Ordering::Relaxed);
     drop(freed);
+    upload_pool::clear(upload_pool::uploads());
+    upload_pool::clear(upload_pool::shared());
 }
 
 /// What the host keeps for copies in the card's own memory
@@ -2422,6 +2428,9 @@ struct Deferred {
     /// Destination, source, bytes.
     copies: Vec<Step>,
     uploads: Vec<ID3D12Resource>,
+    /// Pooled transient uploads and write-back staging buffers, held until the list resets.
+    pooled_uploads: Vec<(Chunk, u64)>,
+    pooled_shared: Vec<(Chunk, u64)>,
     /// Standalone upload footprints kept through this list's fence (movie planes).
     plane_uploads: Vec<(Chunk, u64)>,
     /// Title textures whose upload the list's prelude records if the check at
@@ -2480,6 +2489,19 @@ impl Deferred {
         self.uploads.push(buffer);
     }
 
+    /// Holds a pooled upload or staging buffer until the list is reset.
+    fn hold_pooled(&mut self, buffer: ID3D12Resource, data: *mut u8, size: u64, shared: bool) {
+        ALIVE[6].fetch_add(1, Ordering::Relaxed);
+        ALIVE[7].fetch_add(size, Ordering::Relaxed);
+        self.upload_bytes += size;
+        let item = (Chunk { buffer, data: data as usize }, size);
+        if shared {
+            self.pooled_shared.push(item);
+        } else {
+            self.pooled_uploads.push(item);
+        }
+    }
+
     /// The steps recorded last write title memory: what was brought up to
     /// date before them is not any more.
     fn title_written(&mut self) {
@@ -2491,9 +2513,12 @@ impl Deferred {
 
 impl Drop for Deferred {
     fn drop(&mut self) {
-        give_chunks(std::mem::take(&mut self.plane_uploads));
-        ALIVE[6].fetch_sub(self.uploads.len() as u64, Ordering::Relaxed);
+        let count = self.uploads.len() + self.pooled_uploads.len() + self.pooled_shared.len();
+        ALIVE[6].fetch_sub(count as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
+        give_chunks(std::mem::take(&mut self.plane_uploads));
+        upload_pool::give(upload_pool::uploads(), std::mem::take(&mut self.pooled_uploads));
+        upload_pool::give(upload_pool::shared(), std::mem::take(&mut self.pooled_shared));
     }
 }
 
@@ -3988,6 +4013,7 @@ fn late_line(frames: f64) {
 pub(crate) mod aside;
 pub(crate) mod awake;
 mod card_steps;
+mod card_bound;
 mod dynamic_wait;
 mod card_time;
 pub(crate) mod copy_split;
@@ -4012,6 +4038,7 @@ mod send;
 mod send_part;
 mod prelude_pool;
 mod upq;
+mod upload_pool;
 mod send_thread;
 pub(crate) mod sets;
 pub(crate) use send::{goes_as_words, words_under};
@@ -4538,7 +4565,7 @@ impl Host {
         // A megabyte of results: 262,144 pieces, 16 GB of declared ranges
         // in one submission.
         const RESULTS: u64 = 1 << 20;
-        let (differs, data) = self.shared_buffer(RESULTS).ok_or_else(windows::core::Error::empty)?;
+        let (differs, data) = upload_pool::staging(self, RESULTS).ok_or_else(windows::core::Error::empty)?;
         name(&differs, || "card compare results".into());
         // SAFETY: the blob's own bytes; the root signature is inside the
         // shader.
@@ -4729,6 +4756,7 @@ impl Host {
                     list.SetComputeRootSignature(&work.root);
                     list.SetPipelineState(&work.pso);
                     list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
+                    let mut bound = card_bound::Bound::new();
                     for (shadow, ranges) in &dirty {
                         let (Some((_, Some(before), _)), size) = (shadow.card_sides(), shadow.card_hash_size()) else {
                             continue;
@@ -4739,8 +4767,10 @@ impl Host {
                         // hashed again, all of them the first time; the
                         // compare after the lists hashes the declared
                         // pieces and flags those whose hash is another.
-                        list.SetComputeRootShaderResourceView(1, shadow.buffer.GetGPUVirtualAddress());
-                        list.SetComputeRootUnorderedAccessView(2, before.GetGPUVirtualAddress());
+                        if let Some((source, hashes)) = bound.need(&shadow.buffer, &before) {
+                            list.SetComputeRootShaderResourceView(1, source);
+                            list.SetComputeRootUnorderedAccessView(2, hashes);
+                        }
                         let joins = rehash_runs() || own.is_some();
                         let runs: Vec<crate::shadow::CardSpan> = if whole.iter().any(|s| Arc::ptr_eq(s, shadow)) {
                             vec![shadow.card_run(0, usize::MAX)]
@@ -4875,12 +4905,15 @@ impl Host {
                     list.SetComputeRootSignature(&work.root);
                     list.SetPipelineState(&work.pso);
                     list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
+                    let mut bound = card_bound::Bound::new();
                     for r in plan.ranges.iter().filter(|r| r.compared) {
                         let (Some((_, Some(before), _)), size) = (r.shadow.card_sides(), r.shadow.card_hash_size()) else {
                             continue;
                         };
-                        list.SetComputeRootShaderResourceView(1, r.shadow.buffer.GetGPUVirtualAddress());
-                        list.SetComputeRootUnorderedAccessView(2, before.GetGPUVirtualAddress());
+                        if let Some((source, hashes)) = bound.need(&r.shadow.buffer, &before) {
+                            list.SetComputeRootShaderResourceView(1, source);
+                            list.SetComputeRootUnorderedAccessView(2, hashes);
+                        }
                         // (What is only looked at keeps its hashes: what
                         // changed there is the next declared range's to land.)
                         card_pass(list, &r.span, size as u32, r.at, if flown && !r.picked { 2 } else { 1 });
@@ -5108,7 +5141,7 @@ impl Host {
         };
         if f.buffer.as_ref().is_none_or(|b| b.2 < total) {
             let size = total.next_multiple_of(16 << 20);
-            f.buffer = self.shared_buffer(size).map(|(buffer, data)| (buffer, data as usize, size));
+            f.buffer = upload_pool::staging(self, size).map(|(buffer, data)| (buffer, data as usize, size));
         }
         let Some((buffer, data, _)) = f.buffer.clone() else {
             fail(format_args!("no memory to fetch what shaders wrote to the card's memory ({total} bytes, VICTORY_RELAY=1)"));
@@ -5454,7 +5487,7 @@ impl Host {
         if !pieces.is_empty() {
             if work.fetched.as_ref().is_none_or(|f| f.2 < total) {
                 let size = total.next_multiple_of(16 << 20);
-                work.fetched = self.shared_buffer(size).map(|(buffer, data)| (buffer, data as usize, size));
+                work.fetched = upload_pool::staging(self, size).map(|(buffer, data)| (buffer, data as usize, size));
             }
             let Some((fetched, data, _)) = &work.fetched else {
                 fail(format_args!("no memory to fetch what shaders wrote to the card's memory ({total} bytes)"));
@@ -6030,6 +6063,7 @@ impl Host {
         }
         let behind = late && flying();
         stage.next("submit: gathering what to ask about");
+        let _hot = crate::shadow::hot();
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
@@ -7547,6 +7581,8 @@ impl HostList {
             let deferred = self.deferred();
             if !(deferred.copies.is_empty()
                 && deferred.uploads.is_empty()
+                && deferred.pooled_uploads.is_empty()
+                && deferred.pooled_shared.is_empty()
                 && deferred.kept.is_empty()
                 && deferred.textures.is_empty()
                 && deferred.writes.is_empty()
@@ -7724,7 +7760,21 @@ impl HostList {
     /// shortcut: one buffer per copy; pool them once uploads are frequent.
     pub(crate) fn upload(&self, host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         // With [`card_steps`] the card may be the one that fills it.
-        let (buffer, data) = if card_steps::stage() > 1 { host.shared_buffer(size)? } else { host.upload_buffer(size)? };
+        let shared = card_steps::stage() > 1;
+        if let Some(bucket) = upload_pool::on().then(|| upload_pool::bucket(size)).flatten() {
+            let pool = if shared { upload_pool::shared() } else { upload_pool::uploads() };
+            let (buffer, data) = match upload_pool::take(pool, bucket) {
+                Some(reused) => reused,
+                None => {
+                    let (buffer, data) = if shared { host.shared_buffer_staging(bucket)? } else { host.upload_buffer(bucket)? };
+                    name(&buffer, || format!("list upload pool {bucket:#x}"));
+                    (buffer, data)
+                }
+            };
+            self.deferred().hold_pooled(buffer.clone(), data, bucket, shared);
+            return Some((buffer, data));
+        }
+        let (buffer, data) = if shared { host.shared_buffer(size)? } else { host.upload_buffer(size)? };
         name(&buffer, || format!("list upload {size:#x}"));
         self.deferred().hold_upload(buffer.clone(), size);
         Some((buffer, data))
@@ -7754,6 +7804,18 @@ impl HostList {
         let mut s = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
         let len = len.max(1).next_multiple_of(256);
         if len > SCRATCH_CHUNK {
+            if let Some(bucket) = upload_pool::on().then(|| upload_pool::bucket(len)).flatten() {
+                let (buffer, data) = match upload_pool::take(upload_pool::uploads(), bucket) {
+                    Some(reused) => reused,
+                    None => {
+                        let (buffer, data) = host.upload_buffer(bucket)?;
+                        name(&buffer, || format!("list scratch pool {bucket:#x}"));
+                        (buffer, data)
+                    }
+                };
+                self.deferred().hold_pooled(buffer.clone(), data, bucket, false);
+                return Some((buffer, 0, data));
+            }
             let (buffer, data) = host.upload_buffer(len)?;
             name(&buffer, || format!("list scratch {len:#x}"));
             self.deferred().hold_upload(buffer.clone(), len);
@@ -9912,12 +9974,14 @@ impl Host {
         };
         let mut buffer: Option<ID3D12Resource> = None;
         let mut data = std::ptr::null_mut();
-        // SAFETY: plain creation and mapping of an upload buffer.
+        let skip = upload_pool::residency_skip();
+        let flags = if skip { D3D12_HEAP_FLAG_NONE } else { not_resident() };
+        // SAFETY: plain creation and mapping of a CPU-visible upload buffer, read only by later submissions.
         let made = unsafe {
             self.device
                 .CreateCommittedResource(
                     &heap,
-                    not_resident(),
+                    flags,
                     &desc,
                     D3D12_RESOURCE_STATE_GENERIC_READ,
                     None,
@@ -9925,7 +9989,9 @@ impl Host {
                 )
                 .and_then(|()| {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
-                    resident(&self.device, b)?;
+                    if !skip {
+                        resident(&self.device, b)?;
+                    }
                     b.Map(0, None, Some(&mut data))
                 })
         };
@@ -11157,6 +11223,26 @@ impl Host {
     /// memory that shaders write, which upload memory cannot be. Starts in
     /// the common state (buffers move out of it implicitly).
     pub(crate) fn shared_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        if size == crate::ahead::SIZE
+            && let Some(made) = crate::ahead::shared()
+        {
+            return Some(made);
+        }
+        self.shared_buffer_now(size)
+    }
+
+    /// [`Host::shared_buffer`] made now, without taking one made ahead.
+    pub(crate) fn shared_buffer_now(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        self.shared_buffer_with(size, true)
+    }
+
+    /// A write-back staging buffer for transient paths used only by later
+    /// submissions: created resident, without the per-buffer mapping wait.
+    pub(crate) fn shared_buffer_staging(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        self.shared_buffer_with(size, false)
+    }
+
+    fn shared_buffer_with(&self, size: u64, wait_residency: bool) -> Option<(ID3D12Resource, *mut u8)> {
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
         let heap = D3D12_HEAP_PROPERTIES {
@@ -11181,12 +11267,13 @@ impl Host {
         };
         let mut buffer: Option<ID3D12Resource> = None;
         let mut data = std::ptr::null_mut();
+        let flags = if wait_residency { not_resident() } else { D3D12_HEAP_FLAG_NONE };
         // SAFETY: plain creation and mapping of a CPU-visible buffer.
         let made = unsafe {
             self.device
                 .CreateCommittedResource(
                     &heap,
-                    not_resident(),
+                    flags,
                     &desc,
                     D3D12_RESOURCE_STATE_COMMON,
                     None,
@@ -11194,8 +11281,10 @@ impl Host {
                 )
                 .and_then(|()| {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
-                    resident(&self.device, b)?;
-                    mapped(&self.device)?;
+                    if wait_residency {
+                        resident(&self.device, b)?;
+                        mapped(&self.device)?;
+                    }
                     b.Map(0, None, Some(&mut data))
                 })
         };

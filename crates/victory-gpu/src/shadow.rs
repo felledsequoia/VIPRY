@@ -35,10 +35,12 @@ use card_cpu::{CardCpu, Sides};
 // The title's bytes under flights' writes, compared and put in in one pass.
 mod small_bar;
 mod pending_fast;
+mod passes_hot;
 mod wide_threads;
 mod take_batch;
 mod shared_lookups;
 mod window_reuse;
+pub(crate) mod window_card_spare;
 pub(crate) mod under_fused;
 use under_fused::{Compared, UNDER_NS, under_fused, under_ns};
 
@@ -522,6 +524,7 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
     if !host.card_ready() {
         return None;
     }
+    crate::ahead::want_card();
     // Only while the card has room: with this copy on it, a fifth of the
     // budget the system gives us must still be free. Copies are made when
     // the world loads, before the textures fill the card; the texture
@@ -560,7 +563,8 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
         return None;
     }
-    let buffer = host.uav_buffer(size);
+    let ahead = if size == crate::ahead::SIZE { crate::ahead::card() } else { None };
+    let buffer = ahead.or_else(|| host.uav_buffer(size));
     if buffer.is_none() {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
     }
@@ -705,8 +709,10 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
         WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
         return None;
     }
-    let buffer = host.uav_buffer(size);
-    if buffer.is_none() {
+    let buffer = window_card_spare::take(size).or_else(|| host.uav_buffer(size));
+    if let Some(buffer) = &buffer {
+        window_card_spare::made(buffer);
+    } else {
         WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
     }
     buffer
@@ -1733,11 +1739,20 @@ type Job = Box<dyn FnOnce() + Send>;
 
 /// Threads kept for [`wide`]: what they are to do, and the word that there
 /// is something.
-struct Workers {
-    jobs: Mutex<std::collections::VecDeque<Job>>,
-    more: std::sync::Condvar,
+pub(super) struct Workers {
+    pub(super) jobs: Mutex<std::collections::VecDeque<Job>>,
+    pub(super) more: std::sync::Condvar,
     /// How many jobs there are, for [`spin`].
-    there: std::sync::atomic::AtomicUsize,
+    pub(super) there: std::sync::atomic::AtomicUsize,
+    /// How many [`passes_hot::Hot`] guards stand.
+    pub(super) hot: std::sync::atomic::AtomicUsize,
+    /// `now_us` of the last job begun or ended, or of the last hot mark.
+    pub(super) busy_at: std::sync::atomic::AtomicU64,
+}
+
+/// Wakes the helpers and keeps them awake until preparing ends.
+pub(crate) fn hot() -> passes_hot::Hot {
+    passes_hot::hot(workers())
 }
 
 /// Waits awake until `there` says so, `VICTORY_WIDE_SPIN` microseconds at
@@ -1762,13 +1777,15 @@ fn wide_threads() -> usize {
     wide_threads::count()
 }
 
-fn workers() -> &'static Workers {
+pub(super) fn workers() -> &'static Workers {
     static WORKERS: std::sync::OnceLock<Workers> = std::sync::OnceLock::new();
     static STARTED: std::sync::Once = std::sync::Once::new();
     let workers = WORKERS.get_or_init(|| Workers {
         jobs: Mutex::new(std::collections::VecDeque::new()),
         more: std::sync::Condvar::new(),
         there: std::sync::atomic::AtomicUsize::new(0),
+        hot: std::sync::atomic::AtomicUsize::new(0),
+        busy_at: std::sync::atomic::AtomicU64::new(0),
     });
     STARTED.call_once(|| {
         for i in 0..wide_threads() {
@@ -1778,21 +1795,40 @@ fn workers() -> &'static Workers {
                 let workers = WORKERS.get().expect("made above");
                 loop {
                     priority.keep();
-                    let job = {
+                    let job = 'found: loop {
                         // A little while awake first: the next work comes
                         // within microseconds more often than not.
                         spin(|| workers.there.load(Ordering::Acquire) > 0);
-                        let mut jobs = workers.jobs.lock().unwrap_or_else(|e| e.into_inner());
-                        loop {
-                            if let Some(job) = jobs.pop_front() {
-                                workers.there.fetch_sub(1, Ordering::AcqRel);
-                                break job;
+                        // While a submission is prepared: awake until work
+                        // comes (`VICTORY_PASSES_HOT`).
+                        let mut turns = 0u32;
+                        while workers.there.load(Ordering::Acquire) == 0 && passes_hot::stay_awake(workers) {
+                            for _ in 0..32 {
+                                std::hint::spin_loop();
                             }
-                            jobs = workers.more.wait(jobs).unwrap_or_else(|e| e.into_inner());
+                            turns = turns.wrapping_add(1);
+                            if turns % 16 == 0 {
+                                std::thread::yield_now();
+                            }
+                        }
+                        let mut jobs = workers.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(job) = jobs.pop_front() {
+                            workers.there.fetch_sub(1, Ordering::AcqRel);
+                            break 'found job;
+                        }
+                        if passes_hot::stay_awake(workers) {
+                            continue;
+                        }
+                        jobs = workers.more.wait(jobs).unwrap_or_else(|e| e.into_inner());
+                        if let Some(job) = jobs.pop_front() {
+                            workers.there.fetch_sub(1, Ordering::AcqRel);
+                            break 'found job;
                         }
                     };
+                    workers.busy_at.store(passes_hot::now_us(), Ordering::Relaxed);
                     let _working = crate::timeline::span("a job for another thread");
                     job();
+                    workers.busy_at.store(passes_hot::now_us(), Ordering::Relaxed);
                 }
             });
         }
@@ -3154,7 +3190,7 @@ impl Drop for Shadow {
                 small_bar::released(self.width());
             }
         }
-        if let Some(card) = &mut self.card {
+        if let Some(mut card) = self.card.take() {
             if window {
                 WINDOW_CARD_BYTES.fetch_sub(card.size, Ordering::Relaxed);
             } else {
@@ -3162,6 +3198,16 @@ impl Drop for Shadow {
             }
             if card.before.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
                 CARD_BYTES[1].fetch_sub(card_hash_bytes(card.size), Ordering::Relaxed);
+            }
+            if let Some(buffer) = card.cpu.buffer() {
+                window_card_spare::give(
+                    buffer,
+                    window,
+                    self.mapped,
+                    card.size,
+                    crate::host::references(buffer),
+                    host().and_then(|h| h.video_memory()),
+                );
             }
         }
     }

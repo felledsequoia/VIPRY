@@ -27,6 +27,26 @@ pub(super) fn own() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_SEND_OWN").is_none_or(|v| v != "0"))
 }
 
+/// Count the long runs and the words of the short runs once, so the vectors
+/// built by [`take`] are sized from the start (`VICTORY_SEND_TAKE_SKIP=1`).
+fn counts(ranges: &[(usize, usize)]) -> (usize, usize) {
+    let mut longs = 0usize;
+    let mut words = 0usize;
+    for &(at, to) in ranges {
+        if short(at, to - at) {
+            words += (to - at) / 4;
+        } else {
+            longs += 1;
+        }
+    }
+    (longs, words)
+}
+
+/// Whether [`take`] sizes its vectors from one pass over the ranges.
+fn skip_empty_vecs() -> bool {
+    crate::asked_for!("VICTORY_SEND_TAKE_SKIP")
+}
+
 /// Runs up to this many bytes go as pairs.
 const SHORT: usize = 256;
 
@@ -217,7 +237,12 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
                 at = 0;
             }
         }
-        let mut runs = Vec::new();
+        let mut runs = if skip_empty_vecs() {
+            let (longs, _) = counts(ranges);
+            Vec::with_capacity(longs)
+        } else {
+            Vec::new()
+        };
         for &(a, b) in ranges.iter().filter(|r| !short(r)) {
             runs.push((a, at, b - a));
             at += ((b - a) as u64).next_multiple_of(16);
@@ -242,8 +267,16 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
             }
         }
     }
-    let mut moves: Vec<(usize, usize, usize)> = Vec::new();
-    let mut work: Vec<(usize, &[(usize, usize)], usize)> = Vec::new();
+    let mut moves: Vec<(usize, usize, usize)> = if skip_empty_vecs() {
+        Vec::with_capacity(copies.iter().map(|c| c.runs.len()).sum())
+    } else {
+        Vec::new()
+    };
+    let mut work: Vec<(usize, &[(usize, usize)], usize)> = if skip_empty_vecs() {
+        Vec::with_capacity(dirty.iter().map(|(_, r)| r.len().div_ceil(RUNS_AT_A_TIME)).sum())
+    } else {
+        Vec::new()
+    };
     for ((shadow, ranges), copy) in dirty.iter().zip(&copies) {
         let from = shadow.card_data() as usize;
         let memory = &memories[copy.memory];
@@ -370,5 +403,17 @@ impl Own {
     /// The memories, to be kept until the submission has run.
     pub(super) fn memories(self) -> Vec<Memory> {
         self.memories
+    }
+}
+
+#[cfg(test)]
+mod skip_empty_vecs_tests {
+    use super::counts;
+
+    #[test]
+    fn counts_split_long_runs_from_pair_words() {
+        assert_eq!(counts(&[]), (0, 0));
+        assert_eq!(counts(&[(0, 256), (512, 516), (1024, 2048), (3000, 3008)]), (1, 67));
+        assert_eq!(counts(&[(0, 1024), (4096, 8192)]), (2, 0));
     }
 }

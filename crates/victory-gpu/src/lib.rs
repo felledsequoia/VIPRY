@@ -62,6 +62,8 @@ pub mod hdr;
 mod heap_worker;
 mod frame_wait;
 #[cfg(windows)]
+mod ahead;
+#[cfg(windows)]
 mod host;
 /// The F1 settings menu is shown (`host/menu.rs`): the title gets no keyboard meanwhile
 /// (read by the input module).
