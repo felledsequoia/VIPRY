@@ -2893,7 +2893,7 @@ impl<'a> Lower<'a> {
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
         let cmp_samplers = self.s.cmp_samplers;
         if paired {
-            super::bitcode::paired::run(&mut self.s, &lane_regions, &self.tail).map_err(|why| unsupported(0, why))?;
+            super::bitcode::pair_waves::run(&mut self.s, &lane_regions, &self.tail).map_err(|why| unsupported(0, why))?;
         }
         let wave_size = self.s.wave_size;
         Ok(Lowered {
