@@ -1,4 +1,6 @@
 ﻿//! Host-memory admission for speculative texture work and reusable upload storage.
+// `VICTORY_UMA_UPLOAD_PRIORITY`.
+pub(crate) mod upload_priority;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
