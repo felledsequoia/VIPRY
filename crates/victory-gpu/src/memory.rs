@@ -119,6 +119,8 @@ fn faults_all() -> usize {
     })
 }
 
+mod fault_budget;
+
 /// `VICTORY_MEMORY_DIRTY=1` (off): a list's submission asks the write watch
 /// about the arenas that were written since, not about all of them.
 ///
@@ -696,6 +698,8 @@ struct Memory {
     open: std::collections::HashSet<usize>,
     /// Pages taken from faults.
     faulted: usize,
+    /// The fault page budget's books (`VICTORY_FAULT_BUDGET`).
+    fb: fault_budget::State,
     /// The frame the faults were last read in.
     frame: u64,
     /// Pages asked for this frame that are not the title's memory.
@@ -831,6 +835,7 @@ impl Memory {
             free: Vec::new(),
             open: Default::default(),
             faulted: 0,
+            fb: Default::default(),
             frame: u64::MAX,
             refused: Default::default(),
             no_arena_before: 0,
@@ -935,6 +940,7 @@ impl Memory {
     /// whether it has one then.
     fn map(&mut self, page: u64) -> bool {
         if self.copy_of(page).is_some() {
+            self.fb.adopt(page);
             return true;
         }
         if !self.possible(page) {
@@ -1444,13 +1450,14 @@ impl Memory {
                 }
                 continue;
             }
-            if self.faulted >= faults_all() {
+            if self.fault_full() {
                 self.stats.fault_kinds[3] += 1;
             } else if made >= FAULTS {
                 self.stats.fault_kinds[4] += 1;
             } else if self.map(page) {
                 made += 1;
                 self.faulted += 1;
+                self.fault_made(page);
                 self.stats.fault_kinds[2] += 1;
                 self.bring(page, page + 1);
             } else {
