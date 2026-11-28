@@ -37,6 +37,8 @@ mod ask_ranges;
 mod placeholders;
 // `VICTORY_AHEAD_SEARCH`.
 mod ahead_search;
+// `VICTORY_MAPPING_RANGES`.
+mod range_lock;
 // `VICTORY_FAULT_FIRST`.
 mod fault_first;
 // `VICTORY_FAULT_RETRY`.
@@ -3187,11 +3189,24 @@ pub fn title_memory_splitting(at: usize, len: usize) {
 /// had asked whether the texture was all mapped and been told yes. Asking
 /// cannot help; not changing the mapping while such a read is under way
 /// does.
+///
+/// With `VICTORY_MAPPING_RANGES=1` a read and a change hold only the bytes
+/// they touch, in [`range_lock`], instead of this lock over all of title
+/// memory.
 static MAPPING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// What a read or a change holds: its bytes ([`range_lock`]), or the lock
+/// over all of title memory.
+enum Held<G, B> {
+    All(#[allow(dead_code)] G),
+    Bytes(#[allow(dead_code)] B),
+}
 
 /// What the runtime holds while it changes what title memory shows
 /// ([`title_memory_remapping`]).
-pub struct Remapping(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
+pub struct Remapping {
+    _held: Held<std::sync::RwLockWriteGuard<'static, ()>, range_lock::Remapping>,
+}
 
 impl Drop for Remapping {
     fn drop(&mut self) {
@@ -3338,6 +3353,12 @@ pub(crate) fn lost(what: &'static str, at: usize, len: usize) {
 /// place is under way and none begins ([`title_memory_reading`]). Taken
 /// around the whole change, the unmapping and the mapping again.
 pub fn title_memory_remapping() -> Remapping {
+    title_memory_remapping_bytes(0, usize::MAX)
+}
+
+/// [`title_memory_remapping`], holding only `[at, at + len)` when
+/// `VICTORY_MAPPING_RANGES=1`.
+pub fn title_memory_remapping_bytes(at: usize, len: usize) -> Remapping {
     // For the title's own threads ([`came_back`]).
     install();
     let met = MET.load(std::sync::atomic::Ordering::Relaxed);
@@ -3348,32 +3369,65 @@ pub fn title_memory_remapping() -> Remapping {
             tracing::info!(met, "accesses of title threads that waited for a change of mapping");
         }
     }
-    let changing = MAPPING.write().unwrap_or_else(|e| e.into_inner());
+    let held = if range_lock::on() {
+        Held::Bytes(range_lock::remap(at..at.saturating_add(len)))
+    } else {
+        Held::All(MAPPING.write().unwrap_or_else(|e| e.into_inner()))
+    };
     CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     CHANGING.set((true, false));
-    Remapping(changing)
+    Remapping { _held: held }
 }
 
 /// What a read of title memory in place holds ([`title_memory_reading`]).
-pub struct Reading(#[allow(dead_code)] std::sync::RwLockReadGuard<'static, ()>);
+pub struct Reading {
+    _held: Held<std::sync::RwLockReadGuard<'static, ()>, range_lock::Reading>,
+}
 
 /// For reading title memory in place: until what it returns is dropped,
 /// the runtime changes no mapping, so memory found mapped stays mapped.
 /// Not to be taken twice by one thread, nor held across anything that
 /// maps title memory.
 pub fn title_memory_reading() -> Reading {
-    Reading(MAPPING.read().unwrap_or_else(|e| e.into_inner()))
+    title_memory_reading_bytes(0, usize::MAX)
+}
+
+/// [`title_memory_reading`], holding only `[at, at + len)` when
+/// `VICTORY_MAPPING_RANGES=1`.
+pub fn title_memory_reading_bytes(at: usize, len: usize) -> Reading {
+    let held = if range_lock::on() {
+        Held::Bytes(range_lock::read(at..at.saturating_add(len)))
+    } else {
+        Held::All(MAPPING.read().unwrap_or_else(|e| e.into_inner()))
+    };
+    Reading { _held: held }
 }
 
 /// [`title_memory_reading`] if it can be had at once: `None` while the
 /// runtime changes a mapping (or waits to), for a caller that has another
 /// way to read and would rather not wait.
 pub fn title_memory_reading_now() -> Option<Reading> {
-    match MAPPING.try_read() {
-        Ok(guard) => Some(Reading(guard)),
-        Err(std::sync::TryLockError::Poisoned(e)) => Some(Reading(e.into_inner())),
-        Err(std::sync::TryLockError::WouldBlock) => None,
-    }
+    title_memory_reading_now_bytes(0, usize::MAX)
+}
+
+/// [`title_memory_reading_now`], for `[at, at + len)` only when
+/// `VICTORY_MAPPING_RANGES=1`.
+pub fn title_memory_reading_now_bytes(at: usize, len: usize) -> Option<Reading> {
+    let held = if range_lock::on() {
+        Held::Bytes(range_lock::try_read(at..at.saturating_add(len))?)
+    } else {
+        match MAPPING.try_read() {
+            Ok(guard) => Held::All(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Held::All(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        }
+    };
+    Some(Reading { _held: held })
+}
+
+/// Whether `VICTORY_MAPPING_RANGES=1`; for callers outside `victory-gpu`.
+pub fn mapping_ranges_on() -> bool {
+    range_lock::on()
 }
 
 /// The runtime mapped title memory `[at, at + len)`: what it shows is new,
