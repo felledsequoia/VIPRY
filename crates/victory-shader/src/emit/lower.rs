@@ -41,6 +41,9 @@ pub(super) use nan_scrub::TEST_SCRUB;
 pub(super) use alike::readfirstlane_sources_alike;
 mod partial;
 mod lds_bounds;
+mod lds_first;
+#[cfg(test)]
+pub(super) use lds_first::TEST_LDS_FIRST_INIT;
 #[cfg(test)]
 pub(super) use lds_bounds::TEST_LDS_BOUNDS;
 mod code_table;
@@ -5786,6 +5789,10 @@ impl<'a> Lower<'a> {
             } else {
                 return Err("an LDS write of bytes or halves");
             };
+            if let Some((first, constants)) = self.first_thread_init(b, i, addr.as_ref(), data, &elements) {
+                self.lds_write_first(first, constants);
+                return Ok(());
+            }
             let mut stores = Vec::new();
             for (e, (off, w)) in elements.into_iter().enumerate() {
                 let vals = self.vgprs(inst, data.get(e).ok_or("an LDS write")?, w as u8)?;

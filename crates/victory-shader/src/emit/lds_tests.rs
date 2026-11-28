@@ -48,3 +48,32 @@ fn lds_bounds_changes_the_translation_only_when_on() {
     assert_ne!(off.dxil, on.dxil);
     assert_eq!(off.dxil, translate(&native).dxil, "unset is the same as off");
 }
+
+/// `VICTORY_LDS_FIRST_INIT=1`: the group's first thread sets shared memory up even when its
+/// lane is off at the write (the constants to a constant address under
+/// `v_cmpx_eq_u32 exec, 0, v0`).
+#[test]
+fn lds_first_init_changes_the_translation_only_when_on() {
+    let mut native = native_of(
+        &[
+            0x7DA4_0080, // v_cmpx_eq_u32 exec, 0, v0
+            0x7E02_0280, // v_mov_b32 v1, 0
+            0x7E04_0285, // v_mov_b32 v2, 5
+            0xD834_0000,
+            0x0000_0201, // ds_write_b32 v1, v2
+        ],
+        false,
+        32,
+    );
+    let StageIo::Cs(ref mut cs) = native.io else { unreachable!() };
+    cs.rsrc2 |= 1 << 15;
+    let with = |on| {
+        lower::TEST_LDS_FIRST_INIT.set(Some(on));
+        let shader = translate(&native);
+        lower::TEST_LDS_FIRST_INIT.set(None);
+        shader
+    };
+    let (off, on) = (with(false), with(true));
+    assert_ne!(off.dxil, on.dxil);
+    assert_eq!(off.dxil, translate(&native).dxil, "unset is the same as off");
+}
