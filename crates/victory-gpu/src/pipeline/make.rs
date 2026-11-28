@@ -246,11 +246,13 @@ impl Pending {
 
     fn make(self: &Arc<Self>) {
         self.made.get_or_init(|| {
-            let _building = crate::timeline::span("pipeline: build a host pipeline");
-            let began = Instant::now();
-            let made = HostPipeline::new(&self.shaders, self.graphics.as_deref());
-            super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
-            made
+            super::panic_done::caught(|| {
+                let _building = crate::timeline::span("pipeline: build a host pipeline");
+                let began = Instant::now();
+                let made = HostPipeline::new(&self.shaders, self.graphics.as_deref());
+                super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
+                made
+            })
         });
         if standins()
             && self.left_out.is_none()
