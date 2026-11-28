@@ -80,7 +80,16 @@ elsewhere names its source and author.
 - **[ProjectLeonida/mandy](https://github.com/ProjectLeonida/mandy)**: the order
   of in-place indirect arguments for renderer port 1.
 - **[CHECK6960/Victory-Nvidia-optimized](https://github.com/CHECK6960/Victory-Nvidia-optimized)**:
-  coalesced ahead-interval search and shared read-journal guard.
+  coalesced ahead-interval search, shared read-journal guard, batched take
+  reads.
+- **[advantyx/VIctyx](https://github.com/advantyx/VIctyx)**: zeroed padding in
+  placed view descriptions, constant buffers read from their host copy, split
+  sends, a shared prelude pool, the CPU side of card copies in our own memory.
+- **Vice-Tay**: group counter for console lanes over several host waves,
+  refreshes planned from what is dirty (by way of mandy).
+- **[DanShag/deVIant](https://github.com/DanShag/deVIant)**: barriers left out
+  when nothing ran since the last, placed-copy reads without a CPU wait,
+  cheaper ambient occlusion.
 
 ## License
 
