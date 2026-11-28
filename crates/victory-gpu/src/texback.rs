@@ -18,6 +18,12 @@
 //! reads are copied back too (about a megabyte per such list). The copy shows
 //! what the list's last write left; a title read in between sees the frame
 //! before, as it would before the console's GPU has run.
+//!
+//! `VICTORY_TEXBACK_SAFE_LAND=1` lands only where the title still holds the
+//! bytes the list was prepared over (or what an earlier landing left), so a
+//! later use of that memory by the title is not overwritten.
+
+mod landing;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -108,6 +114,8 @@ pub(crate) struct Target {
     pub(crate) copy: Arc<crate::resource::HostTexture>,
     layout: victory_formats::texture::Layout,
     ticket: Arc<Ticket>,
+    /// The title's bytes while the list was prepared, when the guard is on.
+    before: Option<Vec<u8>>,
 }
 
 impl Target {
@@ -117,8 +125,9 @@ impl Target {
         let _mapping = crate::watch::title_memory_reading();
         let (layout, at, size) = crate::resource::title_texture(resource)?;
         let end = at.checked_add(size).filter(|&end| at != 0 && end > at)?;
+        let before = if landing::on() { Some(landing::snapshot(at, size)?) } else { None };
         let ticket = track(resource as usize, at, end);
-        Some(Self { copy, layout, ticket })
+        Some(Self { copy, layout, ticket, before })
     }
 
     pub(crate) fn owner(&self) -> usize { self.ticket.owner }
@@ -132,6 +141,7 @@ pub(crate) struct Back {
     mips: u32,
     layout: victory_formats::texture::Layout,
     ticket: Arc<Ticket>,
+    before: Option<Vec<u8>>,
 }
 
 impl Back {
@@ -204,7 +214,15 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
         // SAFETY: an open list; the texture is in the copy-source state.
         unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
-    Some(Back { buffer, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
+    Some(Back {
+        buffer,
+        footprints,
+        rows,
+        mips,
+        layout: target.layout,
+        ticket: target.ticket,
+        before: target.before,
+    })
 }
 
 /// Once the list has run, tile its texels back into the same title allocation.
@@ -225,6 +243,9 @@ pub(crate) fn land(back: &Back) {
     let mut tiled = vec![0u8; size];
     // Keep title bytes the subresources do not cover.
     if !crate::host::read_into(at as *const u8, &mut tiled) {
+        return;
+    }
+    if back.before.as_ref().is_some_and(|before| !landing::may_land(at, &tiled, before)) {
         return;
     }
     let mut data = std::ptr::null_mut();
@@ -252,6 +273,9 @@ pub(crate) fn land(back: &Back) {
     // SAFETY: mapped above.
     unsafe { back.buffer.Unmap(0, None) };
     crate::host::copy_mapped(at as *mut u8, tiled.as_ptr(), size, true);
+    if back.before.is_some() {
+        landing::landed(at, tiled);
+    }
     let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
     if copied == 1 || copied.is_multiple_of(128) {
         tracing::info!(copied, bytes = size, "texture readback landed");
