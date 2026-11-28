@@ -134,6 +134,7 @@ fn build() -> [u8; 32] {
             "VICTORY_NV_FLOAT",
             "VICTORY_SPLIT_LDS_COALESCE",
             "VICTORY_WAVE_ZERO_MASK",
+            "VICTORY_THREAD_TICKET",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
