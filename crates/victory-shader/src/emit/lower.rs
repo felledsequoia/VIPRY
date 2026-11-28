@@ -38,8 +38,12 @@ pub(super) mod tickets;
 pub(super) mod zero_mask;
 mod nan_scrub;
 use nan_scrub::nan_scrub;
+mod hdr_clamp;
+use hdr_clamp::hdr_clamp;
 #[cfg(test)]
 pub(super) use nan_scrub::TEST_SCRUB;
+#[cfg(test)]
+pub(super) use hdr_clamp::TEST_HDR_CLAMP;
 #[cfg(test)]
 pub(super) use bvh_scans::TEST_BVH_SCANS;
 #[cfg(test)]
@@ -13434,6 +13438,8 @@ impl<'a> Lower<'a> {
             }
             // `VICTORY_NAN_SCRUB` (`nan_scrub.rs`): a pixel program's colours.
             let colour = self.s.pixel && !mesh && matches!(e.target, Target::Color(_)) && nan_scrub();
+            // `VICTORY_HDR_CLAMP` (`hdr_clamp.rs`): and held to the console's HDR range.
+            let hdr = self.s.pixel && !mesh && matches!(e.target, Target::Color(_)) && hdr_clamp();
             let el = &mut elements(self, primitive)[id];
             el.usage |= 1 << col;
             // `VICTORY_LEAN_MATH` bit 16: a pixel program's float outputs are
@@ -13447,6 +13453,9 @@ impl<'a> Lower<'a> {
                     if safe && (self.s.pixel || param) || colour {
                         f = self.finite_or_zero(f);
                     }
+                    if hdr {
+                        f = self.clamp_hdr(f);
+                    }
                     (".f32", f)
                 }
                 9 => {
@@ -13459,6 +13468,9 @@ impl<'a> Lower<'a> {
                         || colour
                     {
                         f = self.finite_or_zero(f);
+                    }
+                    if hdr {
+                        f = self.clamp_hdr(f);
                     }
                     (".f32", f)
                 }

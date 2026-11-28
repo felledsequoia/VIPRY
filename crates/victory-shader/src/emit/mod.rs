@@ -3293,6 +3293,26 @@ mod barycentric_tests {
         let _ = shader;
     }
 
+    /// `VICTORY_HDR_CLAMP=1` holds a pixel program's colour to the console's
+    /// HDR range (`lower/hdr_clamp.rs`): a longer program, both valid; off is
+    /// today's program.
+    #[test]
+    fn a_pixel_colour_output_is_held_to_the_consoles_hdr_range() {
+        let [e0, e1] = exp_mrt0(2);
+        let words = [v_add_f32(2, 0, 1), e0, e1, 0xBF81_0000];
+        let translated = |on: Option<bool>| {
+            let was = lower::TEST_HDR_CLAMP.replace(on);
+            let shader = pixel(&words, PERSP_CENTER);
+            lower::TEST_HDR_CLAMP.set(was);
+            shader.expect("the pixel program translates")
+        };
+        let (held, plain) = (translated(Some(true)), translated(Some(false)));
+        assert!(held.dxil.len() > plain.dxil.len(), "the clamp added nothing");
+        assert_eq!(translated(None).dxil, plain.dxil, "off by default");
+        validate(&held);
+        validate(&plain);
+    }
+
     /// Custom interpolation reads I and J (v0, v1 with PERSP_CENTER) as
     /// plain floats: they are channels y and z of `SV_Barycentrics`, the
     /// weights of vertices 1 and 2.
