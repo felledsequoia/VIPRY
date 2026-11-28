@@ -7153,7 +7153,10 @@ impl HostList {
             // the same one reads of the depth texture is prepared before
             // (`twins_written`).
             (true, true) => u.writing = true,
-            (true, false) => u.behind[1] = Some(true),
+            (true, false) => {
+                u.behind[1] = Some(true);
+                crate::texture::twin_skip::mark_depth_written(std::sync::Arc::as_ptr(&twin) as usize);
+            }
             (false, _) => {}
         }
         if was != (u.needs, u.behind, u.writing) || copy || colour {
@@ -7213,6 +7216,11 @@ impl HostList {
         const UNORDERED_ACCESS: u32 = 0x8;
         const COPY_DEST: u32 = 0x400;
         const COPY_SOURCE: u32 = 0x800;
+        let key = std::ptr::from_ref(twin) as usize;
+        if colour && crate::texture::twin_skip::should_skip_refresh(key) {
+            self.settle(&twin.colour, UNORDERED_ACCESS);
+            return;
+        }
         let (from, to) = if colour {
             (depth, &twin.colour)
         } else {
@@ -7221,6 +7229,7 @@ impl HostList {
         self.settle(from, COPY_SOURCE);
         self.settle(to, COPY_DEST);
         record_twin_copy(&self.list, &depth.texture, twin, colour);
+        crate::texture::twin_skip::mark_twin_copied(key);
         self.settle(&twin.colour, UNORDERED_ACCESS);
     }
 
@@ -7317,9 +7326,13 @@ impl HostList {
         for u in twins.values() {
             let real = u.twin.behind.load(Ordering::Relaxed);
             let mut behind = [real & 1 != 0, real & 2 != 0];
+            let key = std::sync::Arc::as_ptr(&u.twin) as usize;
             for side in [0, 1] {
                 if u.needs[side] && behind[side] {
-                    syncs.push((u.depth.clone(), u.twin.clone(), side == 1));
+                    if side != 1 || !crate::texture::twin_skip::should_skip_refresh(key) {
+                        syncs.push((u.depth.clone(), u.twin.clone(), side == 1));
+                        crate::texture::twin_skip::mark_twin_copied(key);
+                    }
                     behind = [false; 2];
                 }
             }
