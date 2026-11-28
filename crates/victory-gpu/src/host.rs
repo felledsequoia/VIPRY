@@ -9448,9 +9448,9 @@ impl Batch {
                 let refreshes = std::mem::take(&mut self.refreshes);
                 // Up to FEW copies (the retain above has run): tried here
                 // first ([`lean::spread`]); the heap's thousands are not.
-                lean::spread(refreshes.len(), refreshes.len() <= FEW, move |i| {
+                lean::spread(refreshes.len(), refreshes.len() <= few, move |i| {
                     let (shadow, from, to) = &refreshes[i];
-                    if (refreshes.len() > FEW || beside) && lean::polled(lean::Poll::Barrier, shadow, *from, *to - *from) {
+                    if (refreshes.len() > few || beside) && lean::polled(lean::Poll::Barrier, shadow, *from, *to - *from) {
                         FLUSHES[2].fetch_add(1, Ordering::Relaxed);
                         return;
                     }
