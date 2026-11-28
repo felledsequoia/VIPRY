@@ -99,6 +99,8 @@ mod unmapped_look;
 #[cfg(windows)]
 mod unmapped_retry;
 #[cfg(windows)]
+mod targets_follow;
+#[cfg(windows)]
 mod primitive;
 pub mod query;
 pub mod queue;

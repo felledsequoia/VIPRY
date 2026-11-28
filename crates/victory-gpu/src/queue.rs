@@ -1153,6 +1153,11 @@ extern "system" fn present(
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     PRESENTS_DONE.store(frame, Ordering::Relaxed);
     #[cfg(windows)]
+    if crate::targets_follow::on() {
+        let memory = crate::host::host().and_then(|h| h.video_memory()).map(|[b, u, ..]| [b, u]);
+        crate::targets_follow::presented(frame, crate::draw::drawn(), crate::host::now_ms(), memory, crate::resource::targets_held());
+    }
+    #[cfg(windows)]
     crate::list::thin::moved();
     // the colour space of each plane, for the host's HDR10 composition; with
     // `VICTORY_HDR` off nothing is read and the host sees unknown spaces
