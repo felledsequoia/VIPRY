@@ -465,6 +465,7 @@ fn sweep() {
     crate::pipeline::trim_library();
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();
+    crate::texture::upload_idle::trim();
     crate::resource::let_go_idle();
 }
 

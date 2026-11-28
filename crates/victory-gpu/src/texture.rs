@@ -22,6 +22,7 @@ pub(crate) mod mapped_cache;
 pub(crate) mod slot_delta;
 pub(crate) mod stage_why;
 pub(crate) mod twin_skip;
+pub(crate) mod upload_idle;
 pub(crate) mod upload_thread;
 
 use std::collections::HashMap;
