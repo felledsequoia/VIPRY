@@ -3837,6 +3837,7 @@ mod parts_tests {
             parts: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()),
             ahead: Vec::new(),
             ordered: false,
+            search: ahead_search::Index::new(),
             ahead_asked: 0,
             kept: false,
         };
