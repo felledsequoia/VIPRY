@@ -4656,10 +4656,25 @@ impl Host {
                         let Some((staging, before, _)) = shadow.card_sides() else {
                             continue;
                         };
-                        if own.is_none() && up.is_none() {
-                            for &(a, b) in ranges {
-                                list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
+                        match staging {
+                            Some(staging) if own.is_none() && up.is_none() => {
+                                for &(a, b) in ranges {
+                                    list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
+                                }
                             }
+                            // Its CPU side is memory of ours, which only the
+                            // submission's own send takes up, and that had no
+                            // memory (`VICTORY_CARD_CPU_HEAP`).
+                            None if own.is_none() && !ranges.is_empty() => {
+                                static TOLD: std::sync::Once = std::sync::Once::new();
+                                TOLD.call_once(|| {
+                                    tracing::warn!(
+                                        span = ?shadow.span(),
+                                        "bytes of a copy whose CPU side is memory of our own were not sent to the card: the submission had no memory for its sends"
+                                    )
+                                });
+                            }
+                            _ => {}
                         }
                         let bytes: u64 = ranges.iter().map(|&(a, b)| (b - a) as u64).sum();
                         crate::shadow::CARD_STATS[0].fetch_add(bytes, Ordering::Relaxed);
@@ -10005,8 +10020,10 @@ impl Meter {
                 tracing::info!(
                     "our passes over copies in the card's memory per frame: {passes:.0} hash passes over {pieces:.0} pieces after \
                      ranges were sent up (VICTORY_CARD_REHASH_RUNS=1 joins them: now {}), {compares:.0} compare passes; \
-                     {wc_left:.1} MB declared written in write-combined memory left on the card (VICTORY_WC_NO_BACK)",
-                    if rehash_runs() { "on" } else { "off" }
+                     {wc_left:.1} MB declared written in write-combined memory left on the card (VICTORY_WC_NO_BACK); \
+                     CPU sides in memory of our own: {} MB alive (VICTORY_CARD_CPU_HEAP)",
+                    if rehash_runs() { "on" } else { "off" },
+                    crate::shadow::card_cpu::own_mb()
                 );
             }
         }

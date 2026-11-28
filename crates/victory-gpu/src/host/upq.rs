@@ -220,7 +220,7 @@ pub(super) unsafe fn send_dirty(
     let sides: Vec<_> = dirty.iter().map(|(shadow, _)| shadow.card_sides()).collect();
     let mut ranges: Vec<Range<'_>> = Vec::new();
     for ((shadow, rs), side) in dirty.iter().zip(&sides) {
-        if let Some((staging, _, _)) = side {
+        if let Some((Some(staging), _, _)) = side {
             ranges.extend(rs.iter().map(|&(a, b)| (&shadow.buffer, a as u64, *staging, (b - a) as u64)));
         }
     }
