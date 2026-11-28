@@ -5327,18 +5327,22 @@ impl Host {
                     if let Some(lag) = &mut lag {
                         lag.ran(flight.fence);
                     }
+                    let mut part = crate::timeline::span("landing, telling: read-backs of a flight");
                     for &i in &flight.order {
                         read_backs(flight.lists[i].host());
                     }
+                    part.next("landing, telling: its card plan given back");
                     if let Some(card) = flight.card {
                         self.card_done(card);
                     }
+                    part.next("landing, telling: its own landed, tables released");
                     if let Some(own) = flight.own {
                         own.landed();
                     }
                     for detached in &mut flight.lists {
                         detached.release_tables();
                     }
+                    part.end();
                     landed.push((flight.lists, flight.order));
                     crate::land::spent(crate::land::stat::READ_BACKS, telling)
                 }
@@ -5359,6 +5363,7 @@ impl Host {
         crate::land::early::end();
         if last > 0 {
             FINISHED.store(last, Ordering::Release);
+            let _bury = crate::timeline::span("landing, telling: what waited for the card dropped");
             bury(last);
         }
         stage.next("landing: the rest");
