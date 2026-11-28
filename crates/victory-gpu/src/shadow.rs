@@ -34,6 +34,7 @@ use card_cpu::{CardCpu, Sides};
 // The title's bytes under flights' writes, compared and put in in one pass.
 mod small_bar;
 mod pending_fast;
+mod wide_threads;
 mod take_batch;
 mod shared_lookups;
 mod window_reuse;
@@ -1734,7 +1735,7 @@ fn spin(there: impl Fn() -> bool) {
 
 /// How many threads are kept for [`wide`].
 fn wide_threads() -> usize {
-    std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6)
+    wide_threads::count()
 }
 
 fn workers() -> &'static Workers {
