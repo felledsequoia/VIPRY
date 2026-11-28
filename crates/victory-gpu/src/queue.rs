@@ -1090,6 +1090,12 @@ fn system_timestamp() -> u64 {
 
 /// Frames presented so far.
 static FRAMES: AtomicU64 = AtomicU64::new(0);
+static PRESENTS_DONE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(windows)]
+pub(crate) fn presents() -> (u64, u64) {
+    (FRAMES.load(Ordering::Relaxed), PRESENTS_DONE.load(Ordering::Relaxed))
+}
 
 #[cfg(feature = "diagnostics")]
 pub(crate) fn presented() -> u64 {
@@ -1145,6 +1151,9 @@ extern "system" fn present(
         release_held(forces());
     }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    PRESENTS_DONE.store(frame, Ordering::Relaxed);
+    #[cfg(windows)]
+    crate::list::thin::moved();
     // the colour space of each plane, for the host's HDR10 composition; with
     // `VICTORY_HDR` off nothing is read and the host sees unknown spaces
     #[cfg(windows)]

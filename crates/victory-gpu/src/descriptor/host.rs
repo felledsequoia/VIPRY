@@ -1955,6 +1955,18 @@ pub(crate) fn probe_view_limit() {
 /// still holds its own; a draw refused its table read slots never made
 /// for it, and the card stopped within frames). 2^18 leaves 737,000; a
 /// table past them is made afresh in these slots like any other.
+pub(crate) static DYNAMIC_LOW: [std::sync::atomic::AtomicU32; 2] =
+    [std::sync::atomic::AtomicU32::new(u32::MAX), std::sync::atomic::AtomicU32::new(0)];
+static DYNAMIC_ROOM: [std::sync::atomic::AtomicU32; 2] =
+    [std::sync::atomic::AtomicU32::new(u32::MAX), std::sync::atomic::AtomicU32::new(0)];
+
+pub(crate) fn dynamic_room() -> (u32, u32) {
+    (
+        DYNAMIC_ROOM[0].load(std::sync::atomic::Ordering::Relaxed),
+        DYNAMIC_ROOM[1].load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 pub(crate) const DYNAMIC: u32 = 1 << 18;
 
 /// [`DYNAMIC`] for a heap of `count` title slots whose null slot is `null`
@@ -2342,7 +2354,11 @@ impl HostHeap {
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicNs, started.elapsed().as_nanos() as u64);
         taken[first..first + n].fill(true);
-        self.free.fetch_sub(n as u32, std::sync::atomic::Ordering::Relaxed);
+        let free = self.free.fetch_sub(n as u32, std::sync::atomic::Ordering::Relaxed).saturating_sub(n as u32);
+        DYNAMIC_LOW[0].fetch_min(free, std::sync::atomic::Ordering::Relaxed);
+        DYNAMIC_LOW[1].store(self.dynamic, std::sync::atomic::Ordering::Relaxed);
+        DYNAMIC_ROOM[0].store(free, std::sync::atomic::Ordering::Relaxed);
+        DYNAMIC_ROOM[1].store(self.dynamic, std::sync::atomic::Ordering::Relaxed);
         *next = ((first + n) % end) as u32;
         Some(self.count + first as u32)
     }
@@ -3505,7 +3521,9 @@ impl HostHeap {
         let end = (at + n).min(self.dynamic) as usize;
         if let Some(slots) = guard.1.get_mut(at as usize..end) {
             let given = slots.iter().filter(|taken| **taken).count() as u32;
-            self.free.fetch_add(given, std::sync::atomic::Ordering::Relaxed);
+            let free = self.free.fetch_add(given, std::sync::atomic::Ordering::Relaxed) + given;
+            DYNAMIC_ROOM[0].store(free, std::sync::atomic::Ordering::Relaxed);
+            DYNAMIC_ROOM[1].store(self.dynamic, std::sync::atomic::Ordering::Relaxed);
             self.too_long.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
             slots.fill(false);
         }
