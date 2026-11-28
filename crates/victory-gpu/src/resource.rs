@@ -1250,6 +1250,8 @@ pub(crate) struct HostTexture {
     pub(crate) base: u32,
     /// Tells host copies apart that one texture had one after the other.
     pub(crate) serial: u64,
+    /// Number of uploads recorded into this host copy (`VICTORY_PARTIAL_DELTA`).
+    pub(crate) uploads: std::sync::atomic::AtomicU32,
     /// Made in place of one with fewer levels: the slots that show that one
     /// are made again once this one was filled whole.
     pub(crate) grown: std::sync::atomic::AtomicBool,
@@ -2526,6 +2528,7 @@ impl HostTexture {
             tiled: None,
             base: 0,
             serial: SERIAL.fetch_add(1, Relaxed) + 1,
+            uploads: std::sync::atomic::AtomicU32::new(0),
             grown: Default::default(),
             holds: Default::default(),
             ahead: crate::texture::ahead::fresh(),
@@ -2551,6 +2554,7 @@ impl HostTexture {
             tiled: Some(tiled),
             base: 0,
             serial: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            uploads: std::sync::atomic::AtomicU32::new(0),
             grown: Default::default(),
             holds: Default::default(),
             ahead: crate::texture::ahead::fresh(),

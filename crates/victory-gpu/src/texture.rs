@@ -16,6 +16,7 @@
 //! (every mip and array slice), depth and stencil planes are not.
 
 pub(crate) mod ahead;
+mod delta;
 pub(crate) mod stage_why;
 pub(crate) mod upload_thread;
 
@@ -104,6 +105,8 @@ pub(crate) struct Staging {
     /// every subresource; a copy recorded from the buffer while it is still
     /// set zero-fills the buffer first ([`Staging::zero_if_unwritten`]).
     unzeroed: std::sync::atomic::AtomicBool,
+    /// (`VICTORY_PARTIAL_DELTA=1`) Subresource delta plan for this upload.
+    delta: Mutex<Option<delta::Plan>>,
 }
 
 /// Since the last pass line, with [`crate::pool::no_zero`]: staging pieces
@@ -973,7 +976,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
             once!("no upload buffer for a CPU-written movie plane");
             return;
         };
-        record_upload(list, resource, texture, &staging, &source, 0);
+        record_upload(list, resource, texture, &staging, &source, 0, &[]);
         staging.uploaded.store(true, Relaxed);
         return;
     }
@@ -998,11 +1001,22 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     // frame was recorded before that check). During a one-shot bake we
     // always record the copy so any change found at submission lands in
     // VRAM before the bake draw executes.
-    if !baking && staging.uploaded.load(Relaxed) && !staging.dirty.load(Relaxed) {
+    let bake_delta = baking && delta::bake_on();
+    if bake_delta {
+        delta::bake_line();
+    }
+    let held = staging.uploaded.load(Relaxed) && !staging.dirty.load(Relaxed);
+    if held && (!baking || (bake_delta && !staging.on_demand && staging.unwritten_since_filled())) {
+        if bake_delta {
+            delta::note_bake_left(staging.bytes);
+        }
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexSkipped, 1);
         list.defer_texture(staging);
         return;
+    }
+    if held && bake_delta {
+        delta::note_bake_recorded();
     }
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::TexUploads, 1);
@@ -1013,10 +1027,35 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         };
         staging.expected.store(there, Relaxed);
     }
+    let uploaded_before = copy.uploads.fetch_add(1, Relaxed) > 0;
+    if delta::on() {
+        if picking.is_some() && !baking && uploaded_before {
+            let mut plan = staging.delta.lock().unwrap_or_else(|e| e.into_inner());
+            if plan.is_none()
+                && staging.once.load(Relaxed)
+                && !staging.on_demand
+                && !staging.uploaded.load(Relaxed)
+                && let Some(spans) =
+                    delta::spans(&staging.layout, (0..staging.footprints.len()).map(|i| staging.part(i)), staging.read)
+            {
+                *plan = Some(delta::plan(copy.serial, staging.memory, spans));
+            }
+        }
+        delta::line();
+    }
+    let skip: Vec<bool> = if delta::on() {
+        let plan = staging.delta.lock().unwrap_or_else(|e| e.into_inner());
+        match plan.as_ref() {
+            Some(plan) if plan.any_skipped() => (0..staging.footprints.len()).map(|i| plan.skips(i)).collect(),
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
     // (Recorded before the check that detiles it: its zeros now, if it was
     // handed out without them.)
     staging.zero_if_unwritten();
-    record_upload(list, resource, texture, &staging, &staging.buffer, staging.base);
+    record_upload(list, resource, texture, &staging, &staging.buffer, staging.base, &skip);
     // When the list is submitted, its copy takes what the staging buffer
     // holds by then: noted before the check below, which sets `dirty`
     // again if it detiles (the next list then uploads once more).
@@ -1216,12 +1255,13 @@ fn record_upload(
     staging: &Staging,
     source: &ID3D12Resource,
     base: u64,
+    skip: &[bool],
 ) {
     use std::sync::atomic::Ordering::Relaxed;
     const COPY_DEST: u32 = 0x400;
     // A texture cut from a block may lie where another did: what the card
     // holds of that one is done with before the first upload into this one.
-    if crate::pool::on() && !staging.uploaded.load(Relaxed) {
+    if crate::pool::on() && !staging.uploaded.load(Relaxed) && skip.is_empty() {
         let aliasing = D3D12_RESOURCE_BARRIER {
             Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -1239,6 +1279,9 @@ fn record_upload(
     crate::list::ensure_state(list, resource, COPY_DEST);
     // The staging/plane upload buffer lives until the list is reset.
     for (i, footprint) in staging.footprints.iter().enumerate() {
+        if skip.get(i).copied().unwrap_or(false) {
+            continue;
+        }
         #[cfg(feature = "diagnostics")]
         {
             let f = footprint.Footprint;
@@ -1550,8 +1593,30 @@ impl Staging {
     /// The host copy holds what the staging buffer was filled from
     /// ([`unchanged`]).
     fn note_held(&self) {
-        let hash = self.last.lock().unwrap_or_else(|e| e.into_inner()).hash;
+        let mut hash = self.last.lock().unwrap_or_else(|e| e.into_inner()).hash;
+        if let Some(plan) = self.delta.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            && !delta::settle(plan, self.memory as u64)
+        {
+            hash = None;
+        }
         *self.holds.lock().unwrap_or_else(|e| e.into_inner()) = hash.map(|hash| (self.first, hash));
+    }
+
+    fn unwritten_since_filled(&self) -> bool {
+        let (start, size) = (self.memory as usize, self.read);
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.asked == 0 || last.hash.is_none() && self.once.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        if let Some((_, written)) = crate::watch::writes(start, start + size, false) {
+            return written.iter().all(|&(_, w)| w <= last.asked);
+        }
+        let hot = hot_textures() && crate::frame::current() < last.hot_until;
+        if hot || last.hot_until == 0 {
+            return false;
+        }
+        crate::watch::writes(start, start + size, true)
+            .is_some_and(|(_, written)| written.iter().all(|&(_, w)| w <= last.asked))
     }
 
     /// Detiles the texture memory into the staging buffer if it changed
@@ -1984,6 +2049,11 @@ impl Staging {
             // block of the pool goes on with another texture's.
             let len = (pitch * rows as usize * f.Depth as usize)
                 .min(self.bytes.saturating_sub(footprint.Offset) as usize);
+            if let Some(plan) = self.delta.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+                && !delta::detiled(plan, i, tiled, len as u64)
+            {
+                continue;
+            }
             // SAFETY: the subresource's part of the mapped staging buffer.
             let linear = unsafe {
                 std::slice::from_raw_parts_mut(self.data.add(footprint.Offset as usize), len)
@@ -2522,6 +2592,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         waiting: std::sync::atomic::AtomicU64::new(0),
         exact: std::sync::atomic::AtomicBool::new(BAKING.get()),
         unzeroed: std::sync::atomic::AtomicBool::new(unzeroed),
+        delta: Mutex::new(None),
     });
     map.insert(resource as usize, s.clone());
     Some(s)
