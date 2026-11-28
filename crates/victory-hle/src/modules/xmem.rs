@@ -1302,8 +1302,17 @@ fn map_pages(address: *mut c_void, n: usize, pages: *const usize, lazy: bool) ->
     // into that gap (`victory_gpu::title_memory_remapping`). Taken before
     // the views, as everywhere: a reader that holds it may fault into a
     // lazy view and need the views to make it real ([`materialize`]).
-    let _changing = victory_gpu::title_memory_remapping();
-    let mut physical = physical();
+    let (mut physical, _changing) = if victory_gpu::mapping_ranges_on() {
+        // The bytes whose mapping changes include whole views `unmap` takes
+        // away and maps again; `VICTORY_MAPPING_RANGES=1` holds only them.
+        let physical = physical();
+        let (from, to) = reach(&physical, base, n.saturating_mul(PAGE));
+        let changing = victory_gpu::title_memory_remapping_bytes(from, to - from);
+        (physical, changing)
+    } else {
+        let changing = victory_gpu::title_memory_remapping();
+        (physical(), changing)
+    };
     if let Some(costed) = &mut costed {
         costed.waited = costed.started.elapsed().as_nanos() as u64;
     }
@@ -1407,8 +1416,15 @@ fn alias_as(to: u64, from: u64, len: u64, runs_in_one: bool, lazy: bool) -> bool
     let _busy = Busy::begin();
     // As in `XMemMapPhysicalPages`: no read in place meets the gap (taken
     // before the views, as there).
-    let _changing = victory_gpu::title_memory_remapping();
-    let mut physical = physical();
+    let (mut physical, _changing) = if victory_gpu::mapping_ranges_on() {
+        let physical = physical();
+        let (from, to_end) = reach(&physical, to, len);
+        let changing = victory_gpu::title_memory_remapping_bytes(from, to_end - from);
+        (physical, changing)
+    } else {
+        let changing = victory_gpu::title_memory_remapping();
+        (physical(), changing)
+    };
     unmap(&mut physical, to, len);
     if from == 0 {
         return true;
@@ -2110,6 +2126,29 @@ fn commit_limit_message(
         "Close other applications or increase the Windows paging file size, then retry.\n",
     );
     message
+}
+
+/// Bytes whose mapping `unmap(physical, base, len)` changes: the range, and
+/// the whole of the views it takes away and maps again. As `unmap` finds
+/// them: the view holding `base`, then the last starting inside the range
+/// (views do not overlap).
+fn reach(physical: &Physical, base: usize, len: usize) -> (usize, usize) {
+    if len == 0 {
+        return (base, base);
+    }
+    let end = base.saturating_add(len);
+    let mut start = base;
+    let mut stop = end;
+    if let Some((&at, &(size, _))) = physical.views.range(..=base).next_back()
+        && at + size > base
+    {
+        start = at;
+        stop = stop.max(at + size);
+    }
+    if let Some((&at, &(size, _))) = physical.views.range(base.saturating_add(1)..stop).next_back() {
+        stop = stop.max(at + size);
+    }
+    (start, stop)
 }
 
 /// Returns `[base, base + len)` to placeholders; views reaching past it
