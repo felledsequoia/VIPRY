@@ -51,6 +51,8 @@ pub(super) struct Event {
     pub(super) stack: u32,
     pub(super) cpu: u16,
     pub(super) kind: Kind,
+    /// Of a wait: its time limit ran out, so nobody ended it.
+    pub(super) ran_out: bool,
 }
 
 struct Slot {
@@ -112,11 +114,21 @@ pub(super) fn thread() -> u32 {
 
 /// Records an event of this thread.
 pub(super) fn put(kind: Kind, name: &'static str, t: (u64, u64), a: u64, b: u64, stack: u32) {
-    put_of(thread(), kind, name, t, a, b, stack);
+    put_of(thread(), kind, name, t, a, b, stack, false);
 }
 
 /// Records an event of `thread`.
-fn put_of(thread: u32, kind: Kind, name: &'static str, (t0, t1): (u64, u64), a: u64, b: u64, stack: u32) {
+#[allow(clippy::too_many_arguments)]
+fn put_of(
+    thread: u32,
+    kind: Kind,
+    name: &'static str,
+    (t0, t1): (u64, u64),
+    a: u64,
+    b: u64,
+    stack: u32,
+    ran_out: bool,
+) {
     let slots = SLOTS.load(Ordering::Acquire);
     if slots.is_null() {
         return;
@@ -127,7 +139,7 @@ fn put_of(thread: u32, kind: Kind, name: &'static str, (t0, t1): (u64, u64), a: 
     }
     // SAFETY: a plain query.
     let cpu = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() } as u16;
-    let event = Event { t0, t1, a, b, name, thread, stack, cpu, kind };
+    let event = Event { t0, t1, a, b, name, thread, stack, cpu, kind, ran_out };
     // SAFETY: within the buffer, and this place was given to this call alone.
     unsafe {
         let slot = &*slots.add(at);
@@ -266,13 +278,14 @@ impl Drop for CardWait {
     }
 }
 
-/// This thread waited on `object` with `name` since `t0`.
-pub(super) fn waited(name: &'static str, object: u64, t0: u64) {
+/// This thread waited on `object` with `name` since `t0`; `ran_out`: the
+/// wait's time limit ran out (nobody ended it).
+pub(super) fn waited(name: &'static str, object: u64, t0: u64, ran_out: bool) {
     let t1 = ticks();
     let us = micros(t1 - t0);
     if us >= 2 {
         let stack = if us >= DEEP { stack() } else { 0 };
-        put(Kind::Wait, name, (t0, t1), object, CARD.with(Cell::get), stack);
+        put_of(thread(), Kind::Wait, name, (t0, t1), object, CARD.with(Cell::get), stack, ran_out);
     }
 }
 
@@ -417,7 +430,7 @@ fn sample() {
             for (frame, word) in frames.iter_mut().zip(near) {
                 *frame = word;
             }
-            put_of(id, Kind::Sample, "a sample", (t, t), at as u64, 0, keep(frames));
+            put_of(id, Kind::Sample, "a sample", (t, t), at as u64, 0, keep(frames), false);
         }
         let until = ticks() + frequency() / 4000;
         while ticks() < until {

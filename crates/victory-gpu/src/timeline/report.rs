@@ -233,6 +233,8 @@ struct Wait {
     object: u64,
     fence: u64,
     event: usize,
+    /// Its time limit ran out: nobody ended it.
+    ran_out: bool,
 }
 
 /// A submission: when it went to the card, from which thread, and from when
@@ -283,6 +285,7 @@ impl Trace {
                     object: e.a,
                     fence: e.b,
                     event: i,
+                    ran_out: e.ran_out,
                 }),
                 Kind::Wake => trace.wakes.entry(e.a).or_default().push((e.t0, e.thread)),
                 Kind::Sent => {
@@ -396,7 +399,10 @@ impl Trace {
                     None => break,
                 }
             }
-            match self.waker(thread, &w) {
+            // A wait whose time ran out was ended by its own timer, not by a
+            // wake seen in it: the thread was idle (a poll), not held up.
+            let waker = if w.ran_out { None } else { self.waker(thread, &w) };
+            match waker {
                 Some((other, at)) if at < t && w.fence == 0 => {
                     out.push(Part {
                         from: at.max(until),
@@ -408,6 +414,7 @@ impl Trace {
                 }
                 _ => {
                     let cause = match w.fence {
+                        _ if w.ran_out => format!("idle: a wait ran out its time ({name})"),
                         0 => format!("a wait nobody seen here ended ({name})"),
                         COPY_QUEUE => "the card's copy queue".into(),
                         _ => "the card (no times of it)".into(),
@@ -738,10 +745,11 @@ pub(super) fn chrome(
                 write!(
                     out,
                     ",\n{{\"ph\":\"X\",\"pid\":{pid},\"tid\":{tid},\"ts\":{ts:.1},\"dur\":{dur:.1},\"cat\":\"wait\",\"cname\":\"grey\",\
-                     \"name\":\"wait\",\"args\":{{\"what\":\"{}\",\"object\":\"{:#x}\",\"fence\":\"{}\",\"at\":\"{}\"}}}}",
+                     \"name\":\"wait\",\"args\":{{\"what\":\"{}\",\"object\":\"{:#x}\",\"fence\":\"{}\",\"ran_out\":{},\"at\":\"{}\"}}}}",
                     e.name,
                     e.a,
                     e.b,
+                    e.ran_out,
                     escaped(&site)
                 )?;
             }
@@ -821,8 +829,13 @@ mod tests {
             stack: 0,
             cpu: 0,
             kind,
+            ran_out: false,
         }
     }
+
+    /// The recording is one for the process: the tests that make real ones
+    /// take turns.
+    static REAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn causes(parts: &[Part]) -> Vec<(u32, u64, u64, &str)> {
         parts.iter().map(|p| (p.thread, p.from, p.to, p.cause.as_str())).collect()
@@ -898,12 +911,67 @@ mod tests {
         );
     }
 
+    /// A wait whose time ran out is the thread's own idle time: no wake seen
+    /// in it is taken for its end, and the chain stays with the thread.
+    #[test]
+    fn a_wait_that_ran_out_its_time_is_idle() {
+        let mut polled = event(Kind::Wait, "WaitOnAddress", 1, (20, 60), 5, 0);
+        polled.ran_out = true;
+        let events = vec![
+            polled,
+            // Thread 2 touched the object mid-wait; it did not end the wait.
+            event(Kind::Wake, "WakeByAddressSingle", 2, (40, 40), 5, 0),
+            event(Kind::Span, "work of 2", 2, (0, 40), 0, 0),
+        ];
+        let trace = Trace::new(events, &[]);
+        assert_eq!(
+            causes(&trace.chain(1, 100, 0)),
+            [(1, 60, 100, OUTSIDE), (1, 20, 60, "idle: a wait ran out its time (WaitOnAddress)"), (1, 0, 20, OUTSIDE)]
+        );
+    }
+
+    /// The same wait ended by that wake goes back to thread 2.
+    #[test]
+    fn a_woken_wait_goes_to_its_waker() {
+        let events = vec![
+            event(Kind::Wait, "WaitOnAddress", 1, (20, 60), 5, 0),
+            event(Kind::Wake, "WakeByAddressSingle", 2, (40, 40), 5, 0),
+            event(Kind::Span, "work of 2", 2, (0, 40), 0, 0),
+        ];
+        let trace = Trace::new(events, &[]);
+        let chain = trace.chain(1, 100, 0);
+        assert!(chain.iter().any(|p| p.thread == 2 && p.cause == "work of 2"), "{chain:?}");
+    }
+
+    /// A real timed wait whose time runs out is recorded so.
+    #[test]
+    fn a_real_timed_out_wait_is_marked() {
+        use super::super::{hooks, record};
+        use std::sync::{Condvar, Mutex};
+        let _turn = REAL.lock().unwrap_or_else(|e| e.into_inner());
+        hooks::wrap_own();
+        record::make_room();
+        let pair = (Mutex::new(()), Condvar::new());
+        record::begin();
+        let me = record::thread();
+        let held = pair.0.lock().unwrap();
+        let (held, timed) = pair.1.wait_timeout(held, std::time::Duration::from_millis(20)).unwrap();
+        drop(held);
+        assert!(timed.timed_out());
+        let data = record::end();
+        let trace = Trace::new(data.events, &[]);
+        let waits = &trace.waits[&me];
+        assert!(waits.iter().any(|w| w.ran_out && ms(w.t1 - w.t0) >= 15.0), "{waits:?}");
+    }
+
     /// Real threads, real waits: what the wrappers record names who ended
     /// them, and the chain leads to the thread that worked.
     #[test]
     fn real_waits_are_recorded_with_who_ended_them() {
         use super::super::{hooks, record, span};
         use std::sync::{Arc, Condvar, Mutex};
+        // (Before the buffers are made: two tests could each make them.)
+        let _turn = REAL.lock().unwrap_or_else(|e| e.into_inner());
         hooks::wrap_own();
         record::make_room();
         let gate = Arc::new((Mutex::new(false), Condvar::new()));

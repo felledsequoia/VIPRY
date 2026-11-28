@@ -46,10 +46,11 @@ macro_rules! wrapped {
 }
 
 /// Runs `call`, a wait on `object` that may be long; what the caller may
-/// ask [`GetLastError`] about stays.
+/// ask [`GetLastError`] about stays. `ran_out` tells from the result and the
+/// last error whether the wait's time limit ran out.
 ///
 /// [`GetLastError`]: windows_sys::Win32::Foundation::GetLastError
-fn wait<T>(name: &'static str, object: u64, call: impl FnOnce() -> T) -> T {
+fn wait<T>(name: &'static str, object: u64, call: impl FnOnce() -> T, ran_out: impl FnOnce(&T, u32) -> bool) -> T {
     use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
     let t0 = ticks();
     let result = {
@@ -59,10 +60,25 @@ fn wait<T>(name: &'static str, object: u64, call: impl FnOnce() -> T) -> T {
     // SAFETY: plain queries of this thread's own.
     unsafe {
         let error = GetLastError();
-        waited(name, object, t0);
+        waited(name, object, t0, ran_out(&result, error));
         SetLastError(error);
     }
     result
+}
+
+/// A wait on handles whose time ran out (`WAIT_TIMEOUT`).
+fn handle_ran_out(result: &u32, _: u32) -> bool {
+    *result == windows_sys::Win32::Foundation::WAIT_TIMEOUT
+}
+
+/// A wait that fails with `ERROR_TIMEOUT` when its time runs out.
+fn error_ran_out(result: &i32, error: u32) -> bool {
+    *result == 0 && error == windows_sys::Win32::Foundation::ERROR_TIMEOUT
+}
+
+/// A wait with no time limit, or (`Sleep`) one that is all time limit.
+fn never_ran_out<T>(_: &T, _: u32) -> bool {
+    false
 }
 
 /// Runs `call`, a call of the kernel's on `bytes`.
@@ -95,7 +111,7 @@ fn lock_of(name: &'static str, lock: Handle, take: &str, call: impl FnOnce()) {
             return;
         }
     }
-    wait(name, lock as u64, call);
+    wait(name, lock as u64, call, never_ran_out);
 }
 
 fn released(name: &'static str, object: Handle) {
@@ -107,16 +123,16 @@ fn released(name: &'static str, object: Handle) {
 wrapped! {
     0 WaitForSingleObject(object: Handle, ms: u32) -> u32 => |real: unsafe extern "system" fn(Handle, u32) -> u32| {
         // SAFETY: the caller's own call (so below).
-        wait("WaitForSingleObject", object as u64, || unsafe { real(object, ms) })
+        wait("WaitForSingleObject", object as u64, || unsafe { real(object, ms) }, handle_ran_out)
     };
     1 WaitForSingleObjectEx(object: Handle, ms: u32, alertable: i32) -> u32 => |real: unsafe extern "system" fn(Handle, u32, i32) -> u32| {
-        wait("WaitForSingleObjectEx", object as u64, || unsafe { real(object, ms, alertable) })
+        wait("WaitForSingleObjectEx", object as u64, || unsafe { real(object, ms, alertable) }, handle_ran_out)
     };
     2 Sleep(ms: u32) => |real: unsafe extern "system" fn(u32)| {
-        wait("Sleep", 0, || unsafe { real(ms) })
+        wait("Sleep", 0, || unsafe { real(ms) }, never_ran_out)
     };
     3 SleepEx(ms: u32, alertable: i32) -> u32 => |real: unsafe extern "system" fn(u32, i32) -> u32| {
-        wait("SleepEx", 0, || unsafe { real(ms, alertable) })
+        wait("SleepEx", 0, || unsafe { real(ms, alertable) }, never_ran_out)
     };
     4 SetEvent(object: Handle) -> i32 => |real: unsafe extern "system" fn(Handle) -> i32| {
         woken("SetEvent", object as u64);
@@ -152,7 +168,7 @@ wrapped! {
         unsafe { real(lock) }
     };
     13 WaitOnAddress(at: Handle, compare: Handle, size: usize, ms: u32) -> i32 => |real: unsafe extern "system" fn(Handle, Handle, usize, u32) -> i32| {
-        wait("WaitOnAddress", at as u64, || unsafe { real(at, compare, size, ms) })
+        wait("WaitOnAddress", at as u64, || unsafe { real(at, compare, size, ms) }, error_ran_out)
     };
     14 WakeByAddressSingle(at: Handle) => |real: unsafe extern "system" fn(Handle)| {
         released("WakeByAddressSingle", at);
@@ -163,10 +179,10 @@ wrapped! {
         unsafe { real(at) }
     };
     16 SleepConditionVariableSRW(at: Handle, lock: Handle, ms: u32, flags: u32) -> i32 => |real: unsafe extern "system" fn(Handle, Handle, u32, u32) -> i32| {
-        wait("SleepConditionVariableSRW", at as u64, || unsafe { real(at, lock, ms, flags) })
+        wait("SleepConditionVariableSRW", at as u64, || unsafe { real(at, lock, ms, flags) }, error_ran_out)
     };
     17 SleepConditionVariableCS(at: Handle, lock: Handle, ms: u32) -> i32 => |real: unsafe extern "system" fn(Handle, Handle, u32) -> i32| {
-        wait("SleepConditionVariableCS", at as u64, || unsafe { real(at, lock, ms) })
+        wait("SleepConditionVariableCS", at as u64, || unsafe { real(at, lock, ms) }, error_ran_out)
     };
     18 WakeConditionVariable(at: Handle) => |real: unsafe extern "system" fn(Handle)| {
         released("WakeConditionVariable", at);
@@ -180,7 +196,7 @@ wrapped! {
         // (Named by the first of them.)
         // SAFETY: the caller passes `count` handles.
         let first = if count > 0 && !objects.is_null() { (unsafe { *objects }) as u64 } else { 0 };
-        wait("WaitForMultipleObjects", first, || unsafe { real(count, objects, all, ms) })
+        wait("WaitForMultipleObjects", first, || unsafe { real(count, objects, all, ms) }, handle_ran_out)
     };
     21 GetWriteWatch(flags: u32, at: Handle, size: usize, found: Handle, count: Handle, granularity: Handle) -> u32 => |real: unsafe extern "system" fn(u32, Handle, usize, Handle, Handle, Handle) -> u32| {
         measured("GetWriteWatch", size, || unsafe { real(flags, at, size, found, count, granularity) })
@@ -201,7 +217,7 @@ wrapped! {
         measured("VirtualFree", size, || unsafe { real(at, size, kind) })
     };
     27 _Mtx_lock(lock: Handle) -> i32 => |real: unsafe extern "system" fn(Handle) -> i32| {
-        wait("_Mtx_lock", lock as u64, || unsafe { real(lock) })
+        wait("_Mtx_lock", lock as u64, || unsafe { real(lock) }, never_ran_out)
     };
     28 _Mtx_unlock(lock: Handle) -> i32 => |real: unsafe extern "system" fn(Handle) -> i32| {
         released("_Mtx_unlock", lock);
