@@ -5183,6 +5183,8 @@ impl Host {
         for (shadow, lo, hi, _) in &pieces {
             traffic::moved(traffic::FETCHED, shadow.span(), std::iter::once((*lo, *hi)));
         }
+        // Shaders wrote these: the copies only shaders write are found by it.
+        crate::shadow::elide::fetched(pieces.iter().map(|(shadow, lo, hi, _)| (shadow, *lo, *hi)));
         // The sends these flights ran behind, all a fetch on the copy queue
         // is known to have run behind.
         let behind = plans.iter().map(|p| p.0.sent_as).max().unwrap_or(0);
@@ -5544,6 +5546,7 @@ impl Host {
             crate::shadow::CARD_STATS[2].fetch_add(u64::from(r.span.pieces), Ordering::Relaxed);
         }
         let mut written = vec![0usize; plan.ranges.len()];
+        crate::shadow::elide::fetched(pieces.iter().map(|&(i, lo, hi, _)| (&plan.ranges[i].shadow, lo, hi)));
         if !pieces.is_empty() {
             if work.fetched.as_ref().is_none_or(|f| f.2 < total) {
                 let size = total.next_multiple_of(16 << 20);
@@ -8314,6 +8317,20 @@ impl HostList {
         let (mut copies, mut refreshes, mut refreshed) = (0u64, 0u64, 0u64);
         for (i, step) in self.deferred().copies.iter().enumerate() {
             kinds[step.kind() as usize] += 1;
+            // A step reads title memory on the CPU: a copy there left out of
+            // the copy-back is not any more (`VICTORY_COPYBACK_ELIDE`).
+            if crate::shadow::elide::enabled() {
+                let read = match step {
+                    &Step::Copy(_, src, len) | &Step::Fill(_, src, len, _) => Some((src, len)),
+                    Step::Placed(p) => Some((p.src, p.len)),
+                    Step::Texture(staging) => Some(staging.memory()),
+                    &Step::Plane((at, len), _) => Some((at, len)),
+                    _ => None,
+                };
+                if let Some((at, len)) = read {
+                    crate::shadow::elide::cpu_read(at, len);
+                }
+            }
             if matches!(step, Step::Copy(..) | Step::Fill(..)) && taken(i) {
                 continue;
             }
@@ -10636,6 +10653,7 @@ impl Meter {
                     put[2] / 1e6,
                     put[3]
                 );
+                crate::shadow::elide::log(frames);
                 traffic::line(self.copy_stats_frames as f64);
                 crate::copystat::log(std::mem::take(&mut self.copy_stats_frames) as f64);
                 for (why, n) in drops.iter().take(40) {

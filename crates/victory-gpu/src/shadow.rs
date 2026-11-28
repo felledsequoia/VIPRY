@@ -43,6 +43,7 @@ mod window_reuse;
 mod pool;
 pub(crate) mod window_card_spare;
 pub(crate) mod under_fused;
+pub(crate) mod elide;
 use under_fused::{Compared, UNDER_NS, under_fused, under_ns};
 
 /// A title buffer's host copy.
@@ -126,6 +127,11 @@ pub(crate) struct Shadow {
     /// Of a copy with two sides: only the dwords the title changed go up,
     /// as with [`send_changed`] ([`by_address`]).
     changes_only: std::sync::atomic::AtomicBool,
+    /// Whether shaders' writes are left out of the copy-back: watching,
+    /// promoted, or demoted for good (`elide`, `VICTORY_COPYBACK_ELIDE`).
+    elide: AtomicU8,
+    /// What the watching has seen of uploads and fetches.
+    elide_track: Mutex<elide::Tracker>,
     /// Whether its title memory is write-combined ([`Shadow::write_combined`]):
     /// 0 not known yet, 1 no, 2 yes.
     wc: AtomicU8,
@@ -831,6 +837,7 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
             })
             .unwrap_or_default();
         if !ranges.is_empty() {
+            shadow.elide_uploaded(&ranges);
             out.push((shadow, ranges));
         }
     }
@@ -3190,6 +3197,7 @@ impl Drop for Shadow {
         }
         LIVE[0].fetch_sub(1, Ordering::Relaxed);
         LIVE[1].fetch_sub(self.len, Ordering::Relaxed);
+        self.elide_gone();
         if self.kept.get_mut().unwrap_or_else(|e| e.into_inner()).1 {
             KEPT_BYTES.fetch_sub(self.len, Ordering::Relaxed);
         }
@@ -3795,6 +3803,8 @@ impl Shadow {
             card: None,
             window: false,
             changes_only: Default::default(),
+            elide: AtomicU8::new(elide::OBSERVING),
+            elide_track: Mutex::default(),
             wc: AtomicU8::new(0),
             mapped: false,
             small_bar: false,
@@ -3849,6 +3859,12 @@ impl Shadow {
         }
         self.written.store(true, Ordering::Relaxed);
         let len = len.min(self.left(address));
+        // A copy nothing but shaders has written for a while is not declared,
+        // so not compared, fetched or landed (`elide`, `VICTORY_COPYBACK_ELIDE`).
+        if self.elide_skip() {
+            self.elide_skipped(len);
+            return;
+        }
         list.defer_gpu_write(self, address as usize, len as usize);
     }
 
@@ -6165,7 +6181,10 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         let shadow = Arc::new(shadow);
         if shadow.card.is_some() {
             carded(&shadow);
+            shadow.elide_note_bounds();
         }
+        // Copies of the same memory left out of the copy-back are not any more.
+        elide::made(&shadow);
         entry.shadow = Some(shadow);
     }
     entry.shadow.clone()
@@ -6455,6 +6474,7 @@ pub(crate) fn by_address(start: u64, len: u64, fresh: bool) -> Option<Arc<Shadow
     });
     let shadow = Arc::new(shadow);
     carded(&shadow);
+    elide::made(&shadow);
     Some(shadow)
 }
 
@@ -6527,6 +6547,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         let retired = window_reuse::insert(&mut map, (start, len), shadow.clone(), reuse);
         drop(map);
         window_reuse::retire_all(retired);
+        elide::made(&shadow);
         return Some(shadow);
     }
     // One buffer in the card's memory, filled by the CPU through the bus.
@@ -6542,6 +6563,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         let retired = window_reuse::insert(&mut map, (start, len), shadow.clone(), reuse);
         drop(map);
         window_reuse::retire_all(retired);
+        elide::made(&shadow);
         return Some(shadow);
     }
     // With room for windows on the card (`window_card_most`): shaders get a
@@ -6587,6 +6609,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     let retired = window_reuse::insert(&mut map, (start, len), shadow.clone(), reuse);
     drop(map);
     window_reuse::retire_all(retired);
+    elide::made(&shadow);
     Some(shadow)
 }
 
@@ -6650,6 +6673,7 @@ pub(crate) fn exact(address: u64, len: u64) -> Option<Arc<Shadow>> {
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     let shadow = Arc::new(Shadow::new(buffer, data, gpu, address, len));
     map.insert((address, len), (shadow.clone(), now));
+    elide::made(&shadow);
     EXACT_STATS[1].fetch_add(1, Ordering::Relaxed);
     OWN_MADE.fetch_add(1, Ordering::Relaxed);
     Some(shadow)
