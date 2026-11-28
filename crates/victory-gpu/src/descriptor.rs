@@ -14,6 +14,7 @@ use crate::resource::{Memory, PAGEABLE_IIDS};
 pub(crate) mod host;
 #[cfg(windows)]
 mod typed_uav;
+mod null_cbv;
 mod ownerless;
 mod unpadded;
 
