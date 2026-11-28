@@ -34,6 +34,7 @@ use std::sync::{Condvar, Mutex, RwLock};
 mod ask_noreset;
 mod ask_ranges;
 // `VICTORY_COMMIT_MEMO`.
+pub(crate) mod journal_seq;
 pub(crate) mod read_journal;
 pub(crate) mod writer_census;
 pub(crate) mod commit_memo;
@@ -89,6 +90,7 @@ impl Journal {
     /// (a bit each). The asking that found it written before (0: none).
     fn note(&mut self, page: usize, parts: u16, now: u64) -> u64 {
         let before = self.written.insert(page, now).unwrap_or(0);
+        journal_seq::bump();
         if parts == WHOLE || !parts_on() {
             self.parts.remove(&page);
             return before;
@@ -572,8 +574,9 @@ fn ask_early(every: std::time::Duration) {
 /// The submission's refreshes are done: `writes` asks the kernel again.
 pub(crate) fn ask_ahead_done() {
     let mut j = journal_mut();
-    if !j.kept {
+    if !j.kept && !j.ahead.is_empty() {
         j.ahead.clear();
+        journal_seq::bump();
     }
 }
 
@@ -879,6 +882,7 @@ pub(crate) fn ask_once_end() {
     if j.kept {
         j.kept = false;
         j.ahead.clear();
+        journal_seq::bump();
     }
 }
 
@@ -1313,6 +1317,7 @@ impl Bits {
             // Ahead of the protection's change, and seen by whoever the
             // writer tells of its write.
             piece[word % Bits::WORDS].fetch_and(!(1 << (block % 64)), std::sync::atomic::Ordering::SeqCst);
+            journal_seq::bump();
         }
     }
 
@@ -1328,6 +1333,7 @@ impl Bits {
             match self.piece(word) {
                 Some(piece) => {
                     piece[word % Bits::WORDS].fetch_and(!mask, std::sync::atomic::Ordering::SeqCst);
+                    journal_seq::bump();
                     block = until;
                 }
                 // None of the piece's.

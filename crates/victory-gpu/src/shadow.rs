@@ -66,6 +66,8 @@ pub(crate) struct Shadow {
     ranged: Mutex<[(usize, usize, u64); 2]>,
     /// Whether the memory is write-watched: unknown, yes, no.
     watched: AtomicU8,
+    /// Per-copy clean stamp for `VICTORY_JOURNAL_SEQ=1`.
+    checked_seq: crate::watch::journal_seq::Stamp,
     /// Ranges shaders of a submission not yet copied back may be writing:
     /// title memory there is older than the copy.
     pending: Mutex<Vec<(usize, usize)>>,
@@ -3686,6 +3688,7 @@ impl Shadow {
             copied: Mutex::new(dirty::Pages::new(pages as usize)),
             ranged: Mutex::default(),
             watched: AtomicU8::new(0),
+            checked_seq: crate::watch::journal_seq::Stamp::new(),
             pending: Mutex::default(),
             flights: Mutex::default(),
             before: Mutex::default(),
@@ -4600,6 +4603,17 @@ impl Shadow {
         if self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, e)| a < to && e > from) {
             return false;
         }
+        let seq_on = crate::watch::journal_seq::on();
+        let seq = if seq_on { crate::watch::journal_seq::current() } else { 0 };
+        if seq_on && self.checked_seq.is_clean(seq, from, to) {
+            #[cfg(feature = "diagnostics")]
+            {
+                use crate::copystat::{C, add};
+                add(C::Checked, (to - from) as u64);
+                add(C::Unchanged, (to - from) as u64);
+            }
+            return true;
+        }
         let copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
         let (ranged, base) = (self.ranged(from, to), start / PAGE);
         // A page never copied says no, and the bitmask finds one without
@@ -4609,6 +4623,9 @@ impl Shadow {
                 Some(j) => j.nothing_new(from, to, base, &copied, ranged),
                 None => crate::watch::nothing_new(from, to, base, &copied, ranged),
             };
+        if seq_on && same {
+            self.checked_seq.record(seq, from, to);
+        }
         #[cfg(feature = "diagnostics")]
         if same {
             use crate::copystat::{C, add};
