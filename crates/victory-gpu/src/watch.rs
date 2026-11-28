@@ -33,6 +33,8 @@ use std::sync::{Condvar, Mutex, RwLock};
 
 mod ask_noreset;
 mod ask_ranges;
+// `VICTORY_FAULT_FIRST`.
+mod fault_first;
 // `VICTORY_FAULT_RETRY`.
 mod fault_retry;
 // `VICTORY_COMMIT_MEMO`.
@@ -321,6 +323,7 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
         let started = std::time::Instant::now();
         // a clock is read only inside `ask_once`, to split its time.
         let in_ask = IN_ASK_ONCE.with(|f| f.get()).then(std::time::Instant::now);
+        fault_first::yield_to_fault();
         // SAFETY: the answer buffer holds `count` entries.
         let failed = unsafe {
             GetWriteWatch(
@@ -2576,6 +2579,7 @@ fn is_view(start: usize, end: usize) -> bool {
     loop {
         // SAFETY: plain data filled in by the query.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        fault_first::yield_to_fault();
         // SAFETY: a valid out pointer of the right size.
         let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of_val(&info)) };
         if n == 0 {
@@ -2822,6 +2826,7 @@ fn ask_uncommitted_end(block: usize) -> usize {
     };
     // SAFETY: plain data filled in by the query.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    fault_first::yield_to_fault();
     // SAFETY: a valid out pointer of the right size.
     let n = unsafe { VirtualQuery((block * BLOCK) as *const _, &mut info, size_of_val(&info)) };
     if n != 0 && matches!(info.State, MEM_RESERVE | MEM_FREE) {
@@ -3646,6 +3651,7 @@ pub(crate) fn install() {
             };
         }
         let at = r.ExceptionInformation[1];
+        let _fault_first = fault_first::enter_fault(ours.is_none());
         let block = at / BLOCK;
         if ours.is_none()
             && PROTECTED.any(block, block + 1)
