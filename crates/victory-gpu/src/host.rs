@@ -3595,7 +3595,13 @@ fn late_helper() {
         // thread prepares and sends meanwhile.
         // SAFETY: our fence and event.
         unsafe {
-            if host.fence.SetEventOnCompletion(target, event).is_ok() {
+            if fence_check::on() {
+                #[cfg(feature = "diagnostics")]
+                let _card = crate::timeline::card_wait(Some(target));
+                if let Err(e) = unsafe { fence_check::wait(&host.fence, target, event) } {
+                    fail(format_args!("late helper: {e}"));
+                }
+            } else if host.fence.SetEventOnCompletion(target, event).is_ok() {
                 #[cfg(feature = "diagnostics")]
                 let _card = crate::timeline::card_wait(Some(target));
                 WaitForSingleObject(event, INFINITE);
@@ -3749,6 +3755,9 @@ fn relay_worker() {
                     .collect();
                 // SAFETY: a plain query.
                 let completed = unsafe { host.fence.GetCompletedValue() };
+                if fence_check::on() && !fence_check::reached(completed, 0) {
+                    fail(format_args!("relay fence reported device removal"));
+                }
                 let n = landable(&fences, completed);
                 if n == 0 {
                     // The first thing is a flight the card has not run.
@@ -3776,13 +3785,19 @@ fn relay_worker() {
                 #[cfg(feature = "diagnostics")]
                 let _card = crate::timeline::card_wait(Some(target));
                 // SAFETY: the host's fence and this thread's event.
-                let waited = unsafe {
-                    host.fence.SetEventOnCompletion(target, event).map(|()| {
-                        WaitForSingleObject(event, INFINITE);
-                    })
-                };
-                if waited.is_err() {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
+                if fence_check::on() {
+                    if let Err(e) = unsafe { fence_check::wait(&host.fence, target, event) } {
+                        fail(format_args!("relay: {e}"));
+                    }
+                } else {
+                    let waited = unsafe {
+                        host.fence.SetEventOnCompletion(target, event).map(|()| {
+                            WaitForSingleObject(event, INFINITE);
+                        })
+                    };
+                    if waited.is_err() {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
                 }
                 RELAY_STATS[2].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
             }
@@ -4034,6 +4049,7 @@ mod card_steps;
 mod card_bound;
 mod dynamic_wait;
 mod card_time;
+mod fence_check;
 pub(crate) mod copy_split;
 mod relay_lag;
 pub(crate) mod indirects;
