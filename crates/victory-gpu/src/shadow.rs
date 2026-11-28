@@ -3190,7 +3190,7 @@ impl Drop for Shadow {
                 small_bar::released(self.width());
             }
         }
-        if let Some(card) = self.card.take() {
+        if let Some(mut card) = self.card.take() {
             if window {
                 WINDOW_CARD_BYTES.fetch_sub(card.size, Ordering::Relaxed);
             } else {

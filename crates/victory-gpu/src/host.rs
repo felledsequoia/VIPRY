@@ -4765,7 +4765,7 @@ impl Host {
                         // hashed again, all of them the first time; the
                         // compare after the lists hashes the declared
                         // pieces and flags those whose hash is another.
-                        if let Some((source, hashes)) = bound.need(&shadow.buffer, before) {
+                        if let Some((source, hashes)) = bound.need(&shadow.buffer, &before) {
                             list.SetComputeRootShaderResourceView(1, source);
                             list.SetComputeRootUnorderedAccessView(2, hashes);
                         }
@@ -4908,7 +4908,7 @@ impl Host {
                         let (Some((_, Some(before), _)), size) = (r.shadow.card_sides(), r.shadow.card_hash_size()) else {
                             continue;
                         };
-                        if let Some((source, hashes)) = bound.need(&r.shadow.buffer, before) {
+                        if let Some((source, hashes)) = bound.need(&r.shadow.buffer, &before) {
                             list.SetComputeRootShaderResourceView(1, source);
                             list.SetComputeRootUnorderedAccessView(2, hashes);
                         }

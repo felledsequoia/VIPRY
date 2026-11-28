@@ -6,7 +6,6 @@
 //! window needs one, so creation and its mapping wait are avoided. Only buffers
 //! made for the card's own side of a window are kept.
 
-use std::collections::HashSet;
 use std::sync::Mutex;
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -20,7 +19,7 @@ const HEADROOM: u64 = 92;
 static SPARE: Mutex<Vec<ID3D12Resource>> = Mutex::new(Vec::new());
 /// Raw addresses of buffers made for [`super::window_room_for`], so a buffer
 /// of another heap type is never put into the spare.
-static MADE: Mutex<HashSet<usize>> = Mutex::new(HashSet::new());
+static MADE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 /// Whether idle card windows are kept.
 pub(crate) fn on() -> bool {
@@ -39,7 +38,11 @@ fn can_keep(window: bool, mapped: bool, size: u64, references: u32, vram: Option
 /// Remembers a buffer made for a window's card side, or one taken from the spare.
 pub(crate) fn made(buffer: &ID3D12Resource) {
     if on() {
-        MADE.lock().unwrap_or_else(|e| e.into_inner()).insert(buffer.as_raw() as usize);
+        let raw = windows::core::Interface::as_raw(buffer) as usize;
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        if !made.contains(&raw) {
+            made.push(raw);
+        }
     }
 }
 
@@ -65,7 +68,11 @@ pub(crate) fn give(
     if !on() {
         return false;
     }
-    let known = MADE.lock().unwrap_or_else(|e| e.into_inner()).remove(&(buffer.as_raw() as usize));
+    let raw = windows::core::Interface::as_raw(buffer) as usize;
+    let known = {
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        made.iter().position(|&at| at == raw).map(|at| made.remove(at)).is_some()
+    };
     if !known || !can_keep(window, mapped, size, references, vram) {
         return false;
     }
