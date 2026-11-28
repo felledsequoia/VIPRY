@@ -123,3 +123,56 @@ fn lds_loop_atomics_are_found_and_change_the_translation_only_when_on() {
     assert_ne!(off.dxil, on.dxil);
     assert_eq!(off.dxil, lowered(&native, &p, &HashSet::new()).unwrap().dxil, "unset is the same as off");
 }
+
+/// A console wave of 64 whose lanes loop `(v0 & 3) + 1` times (EXEC narrows as they leave),
+/// then OR their bits over the wave behind the loop and store it.
+fn loop_then_wave_or() -> NativeProgram {
+    let mut words = vec![
+        0x360E_0083, // v_and_b32 v7, 3, v0
+        0x4A0E_0E81, // v_add_nc_u32 v7, 1, v7: rounds (t & 3) + 1
+        0x7E0A_0280, // v_mov_b32 v5, 0
+        0xBE8E_047E, // s_mov_b64 s[14:15], exec
+        0x4A0A_0A81, // loop: v_add_nc_u32 v5, 1, v5
+        0x7DA8_0B07, // v_cmpx_gt_u32 exec, v7, v5: the lanes with rounds left
+        0xBF89_FFFD, // s_cbranch_execnz loop
+        0xBEFE_040E, // s_mov_b64 exec, s[14:15]
+        0x7E0A_0281, // v_mov_b32 v5, 1
+        0x2C0C_0081, // v_lshrrev_b32 v6, 1, v0
+        0x340E_0B06, // v_lshlrev_b32 v7, v6, v5
+    ];
+    words.extend_from_slice(&super::super::wave::WAVE_OR_V7_TO_S7);
+    words.extend_from_slice(&[
+        0x7E00_0207, // v_mov_b32 v0, s7
+        0x38 << 26 | 0x1C << 18,
+        0x80 << 24 | 2 << 16, // buffer_store_dword v0, off, s[8:11], 0
+    ]);
+    native(&words)
+}
+
+/// `VICTORY_LOOPS_WAVE=1`: the branches that close the loop are taken by each host wave
+/// together, and the translation differs from the one without.
+#[test]
+fn loops_wave_takes_the_loop_branches_per_host_wave_only_when_on() {
+    let native = loop_then_wave_or();
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let st = structure::structure(&p).expect("structure");
+    assert!(!lower::loop_branches(&p, &st).is_empty(), "the loop's closing branch is found");
+    let bytes = super::super::container::build(&[]);
+    let c = crate::Container::parse(&bytes).unwrap();
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+    let io = io::raise(&p, &native).unwrap();
+    let with = |on: Option<bool>| {
+        super::super::loops_wave::TEST_LOOPS_WAVE.set(on);
+        let was = lower::TEST_HOST_WAVE.replace(Some(32));
+        let r = super::super::emit_program(&c, &native, &p, &st, &io, &res);
+        lower::TEST_HOST_WAVE.set(was);
+        super::super::loops_wave::TEST_LOOPS_WAVE.set(None);
+        r
+    };
+    let off = with(Some(false)).expect("translates off");
+    let on = with(Some(true)).expect("translates on");
+    assert_eq!(off.1, Some(32));
+    assert_eq!(on.1, Some(32));
+    assert_ne!(off.0.dxil, on.0.dxil);
+    assert_eq!(off.0.dxil, with(None).unwrap().0.dxil, "unset is the same as off");
+}

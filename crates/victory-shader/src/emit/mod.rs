@@ -95,6 +95,8 @@ mod intersect_tests;
 #[cfg(all(windows, any(test, feature = "host")))]
 pub mod host;
 mod lds_flags;
+mod loops_wave;
+use loops_wave::emit_program;
 mod lower;
 mod own_bits;
 #[cfg(all(test, windows))]
@@ -1006,7 +1008,7 @@ fn widen(
 }
 
 /// The translated program, and the wave size it requires of the host.
-fn emit_program(
+fn emit_program_plain(
     c: &Container,
     native: &NativeProgram,
     p: &ir::Program,
