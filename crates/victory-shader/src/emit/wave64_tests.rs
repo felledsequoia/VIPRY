@@ -1451,6 +1451,10 @@ fn the_console_threads_of_a_two_dimensional_group_are_each_given_once() {
         let mut copy = shader.dxil.clone();
         v.validate(&mut copy).expect("DXIL validation failed");
     }
+    if std::env::var_os("VICTORY_TEST_NO_GPU").is_some() {
+        eprintln!("skipping the hardware part of the ticket test");
+        return;
+    }
     let Ok(host) = Host::new(false) else {
         eprintln!("no SM 6.6 hardware device; not run");
         return;
