@@ -98,6 +98,8 @@ mod lds_flags;
 mod loops_wave;
 use loops_wave::emit_program;
 mod lower;
+#[cfg(all(test, windows))]
+mod bvh_scans_tests;
 mod own_bits;
 #[cfg(all(test, windows))]
 mod permlane_tests;

@@ -33,12 +33,15 @@ mod cbv_raw;
 type Why = &'static str;
 
 mod alike;
+mod bvh_scans;
 pub(super) mod tickets;
 pub(super) mod zero_mask;
 mod nan_scrub;
 use nan_scrub::nan_scrub;
 #[cfg(test)]
 pub(super) use nan_scrub::TEST_SCRUB;
+#[cfg(test)]
+pub(super) use bvh_scans::TEST_BVH_SCANS;
 #[cfg(test)]
 pub(super) use alike::readfirstlane_sources_alike;
 mod partial;
@@ -9606,7 +9609,6 @@ impl<'a> Lower<'a> {
             }
             "v_readfirstlane_b32" => {
                 let a = s(self, 0)?;
-                let (mine, any) = self.first_lane(a, guard);
                 // two host waves that exchange: the console's first lane may be in the other
                 // one, unless every lane holds the same value
                 let alike = match v.src.first() {
@@ -9616,6 +9618,8 @@ impl<'a> Lower<'a> {
                     _ => true,
                 };
                 let halves = self.exchange.as_ref().is_some_and(|e| !e.1) && !self.local;
+                let guard = self.bvh_scan_guard(guard, halves && alike);
+                let (mine, any) = self.first_lane(a, guard);
                 let r = if halves && !alike {
                     if !self.all_lanes(self.cur_ir) {
                         // shortcut: `VICTORY_FIRSTLANE_OWN=1` takes the host wave's own
