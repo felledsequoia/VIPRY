@@ -25,6 +25,7 @@ fn raw_view_clamp() -> bool {
 
 /// Renderer port 5: the host's views of constant buffers read as raw bytes.
 mod cbv;
+mod placed_structure;
 
 /// A set of a heap's slots, a bit for each: no lock (a pass that went through
 /// a set of 70,000 under its lock kept everyone who writes slots waiting for
@@ -4358,7 +4359,7 @@ pub(crate) fn view_address(view: &View) -> Option<u64> {
         View::Shader(_, Some(desc)) if desc[1] == STRUCTURE => {
             Some(u64::from(desc[4]) | u64::from(desc[5]) << 32)
         }
-        _ => buffer_range(view).map(|range| range.0),
+        _ => placed_structure::address(view).or_else(|| buffer_range(view).map(|range| range.0)),
     }
 }
 
