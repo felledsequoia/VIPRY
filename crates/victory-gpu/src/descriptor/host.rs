@@ -25,6 +25,7 @@ fn raw_view_clamp() -> bool {
 
 /// Renderer port 5: the host's views of constant buffers read as raw bytes.
 mod cbv;
+mod placed_structure;
 
 /// A set of a heap's slots, a bit for each: no lock (a pass that went through
 /// a set of 70,000 under its lock kept everyone who writes slots waiting for
@@ -2019,7 +2020,7 @@ impl HostHeap {
         };
         let make = |count: u32| -> windows::core::Result<ID3D12DescriptorHeap> {
             // SAFETY: plain heap creation.
-            unsafe {
+            let made: windows::core::Result<ID3D12DescriptorHeap> = unsafe {
                 host.device
                     .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                         Type: kind,
@@ -2027,7 +2028,12 @@ impl HostHeap {
                         Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                         NodeMask: 0,
                     })
+            };
+            #[cfg(feature = "diagnostics")]
+            if let Ok(heap) = &made {
+                crate::fault_va::descriptor_heap("a title heap's host heap", heap);
             }
+            made
         };
         // A view heap ends at the null slot shaders clamp view indices to
         // (`probe_view_limit`), whatever the title's own count: the title's
@@ -4358,7 +4364,7 @@ pub(crate) fn view_address(view: &View) -> Option<u64> {
         View::Shader(_, Some(desc)) if desc[1] == STRUCTURE => {
             Some(u64::from(desc[4]) | u64::from(desc[5]) << 32)
         }
-        _ => buffer_range(view).map(|range| range.0),
+        _ => placed_structure::address(view).or_else(|| buffer_range(view).map(|range| range.0)),
     }
 }
 

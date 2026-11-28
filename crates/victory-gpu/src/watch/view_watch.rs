@@ -110,7 +110,33 @@ fn probe() -> bool {
 /// mapped anew and pages counted written for them, the nanoseconds the
 /// askings of other views took, ranges asked view by view ([`by_views`]),
 /// and the askings of those.
-static COUNTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+static COUNTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+
+/// The alias pages asked since the submission's asking began
+/// ([`new_round`]). In pair 2 (L2-vw-B2) every asking asked the other views
+/// of its pages again: 123,327 askings of other views a frame, 383 ms, and
+/// 0 pages found written. One asking a round finds what the title wrote
+/// there; its pages are noted at both addresses, so the journal answers for
+/// them the rest of the round, as it does for the round's own asking.
+/// (this round's, the round before's)
+static ASKED: std::sync::Mutex<Option<(std::collections::HashSet<usize>, std::collections::HashSet<usize>)>> =
+    std::sync::Mutex::new(None);
+
+/// A range over more views than this is not asked view by view: an asking
+/// ahead joins ranges over gaps, and in pair 2 63 such ranges a frame took
+/// 11,212 askings. Refused, it is asked by halves and then range by range.
+const MOST_PIECES: usize = 8;
+
+/// A submission's asking begins: alias pages are asked again.
+pub(super) fn new_round() {
+    if !on() {
+        return;
+    }
+    if let Some((now, before)) = ASKED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        std::mem::swap(now, before);
+        now.clear();
+    }
+}
 
 /// After an asking of pages `[first, last)` found `pages`: asks the other
 /// views of those pages and adds what they found, at both addresses.
@@ -130,6 +156,27 @@ pub(super) fn aliases(first: usize, last: usize, pages: &mut Vec<(usize, u16)>) 
     }
     pairs.sort_unstable();
     pairs.dedup();
+    // Alias pages the round before asked too: a write found there now may
+    // have come after that asking, within its submission, and been copied
+    // one submission late (left to the round's asking).
+    let late: std::collections::HashSet<usize>;
+    {
+        let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        let (asked, before) = asked.get_or_insert_with(Default::default);
+        let all = pairs.len();
+        // (Rounds are the submission's one asking: without it, no cache.)
+        if super::once() {
+            pairs.retain(|&(alias, _)| !asked.contains(&alias));
+        }
+        for &(alias, _) in &pairs {
+            asked.insert(alias);
+        }
+        COUNTS[8].fetch_add((all - pairs.len()) as u64, Relaxed);
+        late = pairs.iter().filter(|p| before.contains(&p.0)).map(|p| p.0).collect();
+    }
+    if pairs.is_empty() {
+        return;
+    }
     let began = std::time::Instant::now();
     let before = pages.len();
     let mut i = 0;
@@ -138,7 +185,7 @@ pub(super) fn aliases(first: usize, last: usize, pages: &mut Vec<(usize, u16)>) 
         while k < pairs.len() && pairs[k].0 == pairs[k - 1].0 + 1 && pairs[k].1 == pairs[k - 1].1 + 1 {
             k += 1;
         }
-        ask_alias(&pairs[i..k], pages);
+        ask_alias(&pairs[i..k], pages, &late);
         i = k;
     }
     // (Counted with the other askings' time too: the A/B weighs faults
@@ -187,7 +234,7 @@ pub(super) fn by_views(first: usize, last: usize) -> Option<Vec<usize>> {
     if at < end {
         pieces.push((at, end - at));
     }
-    if pieces.len() < 2 {
+    if pieces.len() < 2 || pieces.len() > MOST_PIECES {
         return None;
     }
     let mut written = Vec::new();
@@ -219,7 +266,7 @@ pub(super) fn by_views(first: usize, last: usize) -> Option<Vec<usize>> {
 }
 
 /// One asking of the alias pages of `run` (in step with their pages here).
-fn ask_alias(run: &[(usize, usize)], pages: &mut Vec<(usize, u16)>) {
+fn ask_alias(run: &[(usize, usize)], pages: &mut Vec<(usize, u16)>, late: &std::collections::HashSet<usize>) {
     use windows_sys::Win32::System::Memory::GetWriteWatch;
     let (alias, here) = run[0];
     let len = run.len() * PAGE;
@@ -233,8 +280,8 @@ fn ask_alias(run: &[(usize, usize)], pages: &mut Vec<(usize, u16)>) {
     if failed && run.len() > 1 {
         // (Across two views: by halves.)
         let (a, b) = run.split_at(run.len() / 2);
-        ask_alias(a, pages);
-        ask_alias(b, pages);
+        ask_alias(a, pages, late);
+        ask_alias(b, pages, late);
         return;
     }
     if failed {
@@ -250,6 +297,9 @@ fn ask_alias(run: &[(usize, usize)], pages: &mut Vec<(usize, u16)>) {
         let (page, part) = (at / PAGE, 1u16 << (at % PAGE / KERNEL_PAGE));
         pages.push((page, part));
         pages.push((here + (page - alias), part));
+        if late.contains(&page) {
+            COUNTS[9].fetch_add(1, Relaxed);
+        }
     }
 }
 
@@ -282,7 +332,7 @@ pub(crate) fn line(frames: f64) {
     let c = COUNTS.each_ref().map(|c| c.swap(0, Relaxed));
     let f = frames.max(1.0);
     tracing::info!(
-        "views under write watch, per frame: {:.0} askings of other views ({:.0} pages found written, {:.1} failed and counted written); {:.1} views mapped anew or written by DirectStorage ({:.0} pages counted written); the askings of other views {:.2} ms; {:.0} ranges over several views asked view by view in {:.0} askings",
+        "views under write watch, per frame: {:.0} askings of other views ({:.0} pages found written, {:.1} failed and counted written); {:.1} views mapped anew or written by DirectStorage ({:.0} pages counted written); the askings of other views {:.2} ms; {:.0} ranges over several views asked view by view in {:.0} askings; {:.0} alias pages left to the round's asking, {:.1} 4 KiB pages written through another view found in a later round (maybe copied one submission late)",
         c[0] as f64 / f,
         c[1] as f64 / f,
         c[2] as f64 / f,
@@ -291,6 +341,8 @@ pub(crate) fn line(frames: f64) {
         c[5] as f64 / 1e6 / f,
         c[6] as f64 / f,
         c[7] as f64 / f,
+        c[8] as f64 / f,
+        c[9] as f64 / f,
     );
 }
 
@@ -330,6 +382,10 @@ mod tests {
             let _ = super::super::kernel_written(a, a + 2);
             let _ = super::super::kernel_written(b, b + 2);
             ((two + PAGE + 3 * KERNEL_PAGE) as *mut u8).write_volatile(7);
+            // Within a round the alias pages are asked once: the write is
+            // found at the next round.
+            assert_eq!(super::super::kernel_written(a, a + 2), Some(Vec::new()));
+            new_round();
             let pages = super::super::kernel_written(a, a + 2).expect("the view is write-watched");
             let part = 1u16 << 3;
             assert!(pages.contains(&(a + 1, part)), "{pages:?}");
