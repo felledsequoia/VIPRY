@@ -526,6 +526,9 @@ pub(crate) struct State {
     /// The records clamped in a batch, if later executions may still read
     /// them ([`batches`]).
     batch: Option<Batch>,
+    /// True after a global NULL UAV barrier was emitted with no draw, dispatch,
+    /// or copy recorded since (`VICTORY_DEDUP_BARRIERS`).
+    uav_synced: bool,
     /// The user data bound last, of the last stage that has some (for the
     /// report of a removed device, `crate::host::indirects`).
     #[cfg(feature = "diagnostics")]
@@ -5420,6 +5423,7 @@ impl State {
     /// Shaders that can write buffers were recorded: arguments may be others
     /// from here on.
     fn buffers_written(&mut self) {
+        self.uav_synced = false;
         match &mut self.batch {
             Some(batch) if batches() == 2 => batch.wrote = true,
             batch => *batch = None,
@@ -5429,6 +5433,7 @@ impl State {
     /// A draw with the pipeline `p` was recorded (as [`State::buffers_written`]
     /// if its shaders can store to buffers).
     fn drew(&mut self, p: Option<&HostPipeline>) {
+        self.uav_synced = false;
         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
             self.batch = None;
         }
@@ -5436,6 +5441,7 @@ impl State {
 
     /// A buffer was copied to: what was clamped of it ahead is clamped anew.
     pub(crate) fn copied(&mut self) {
+        self.uav_synced = false;
         self.window = None;
         self.batch = None;
     }
@@ -5445,6 +5451,17 @@ impl State {
         if self.batch.as_ref().is_some_and(|b| b.wrote) {
             self.batch = None;
         }
+    }
+
+    /// Marks a global NULL UAV barrier; returns `false` when
+    /// `VICTORY_DEDUP_BARRIERS=1` and no draw/dispatch/copy ran since the last one.
+    pub(crate) fn try_sync(&mut self) -> bool {
+        self.synced();
+        if crate::list::dedup_barriers::on() && self.uav_synced {
+            return false;
+        }
+        self.uav_synced = true;
+        true
     }
 
     /// Where the clamped record of `kind` at `arguments` of the copy `args`
