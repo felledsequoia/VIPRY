@@ -27,7 +27,7 @@
 //! Ported from mandy (d3d12/) 8592ce3b2 and 6fc66854d, after
 //! maren-halv/VIctory-DXR dd83629 (`VICTORY_GPU_ONLY_COPYBACK`); GPL-3.0.
 
-use super::{Arc, CARDED, EXACT, LOOSE, Shadow, WINDOW, buffers_read};
+use super::{Arc, EXACT, LOOSE, Shadow, WINDOW, buffers_read};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The state of a copy ([`Shadow::elide`]).
@@ -44,6 +44,11 @@ pub(super) const MIN_FETCHED_PIECES: u64 = 16;
 pub(super) const MAX_RESETS: u32 = 4;
 
 const SWITCH: &str = "VICTORY_COPYBACK_ELIDE";
+
+/// The copies being watched or promoted: big carded copies that were fetched from (a few dozen).
+/// A demotion walks this, not every carded copy: it is asked for on each list step that reads
+/// title memory, thousands a frame.
+static WATCHED: std::sync::Mutex<Vec<std::sync::Weak<Shadow>>> = std::sync::Mutex::new(Vec::new());
 
 /// Whether the elision watches copies (and promotes or demotes them): the switch is on, or `VICTORY_AB` names it.
 /// Watching goes on in the phases it is off, so that a copy promoted in one phase is not skipped
@@ -109,6 +114,8 @@ pub(super) struct Tracker {
     up_bits: Vec<u64>,
     fetched_bits: Vec<u64>,
     resets: u32,
+    /// Fetches seen, of any size: the first puts the copy in [`WATCHED`].
+    fetches: u64,
 }
 
 impl Tracker {
@@ -163,6 +170,7 @@ impl Tracker {
 
     /// Pieces were fetched from the copy in `frame` (shaders wrote them). `(promote, demote)`.
     pub(super) fn fetch(&mut self, mode: u8, frame: u64, pieces: &[usize]) -> (bool, bool) {
+        self.fetches += 1;
         if pieces.is_empty() {
             return (false, false);
         }
@@ -236,13 +244,19 @@ fn demote_overlapping(start: u64, len: u64, skip: u64, why: &'static str) {
         return;
     }
     let copies: Vec<Arc<Shadow>> = {
-        let carded = CARDED.lock().unwrap_or_else(|e| e.into_inner());
-        carded
-            .list
-            .iter()
-            .filter_map(std::sync::Weak::upgrade)
-            .filter(|s| s.id != skip && s.start < end && s.start.saturating_add(s.len) > start)
-            .collect()
+        let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        watched.retain(|w| {
+            let Some(s) = w.upgrade() else { return false };
+            if s.elide.load(Ordering::Relaxed) == DEMOTED {
+                return false;
+            }
+            if s.id != skip && s.start < end && s.start.saturating_add(s.len) > start {
+                out.push(s);
+            }
+            true
+        });
+        out
     };
     for shadow in copies {
         shadow.elide_demote(why);
@@ -282,14 +296,24 @@ pub(crate) fn fetched<'a>(pieces: impl Iterator<Item = (&'a Arc<Shadow>, usize, 
             Some((last, ranges)) if Arc::ptr_eq(last, shadow) => ranges.push((lo, hi)),
             _ => {
                 if let Some((last, ranges)) = run.take() {
-                    last.elide_fetched(&ranges);
+                    elide_fetched(last, &ranges);
                 }
                 run = Some((shadow, vec![(lo, hi)]));
             }
         }
     }
     if let Some((last, ranges)) = run {
-        last.elide_fetched(&ranges);
+        elide_fetched(last, &ranges);
+    }
+}
+
+/// [`Shadow::elide_fetched`], and the copy joins [`WATCHED`] at its first fetch that is watched.
+fn elide_fetched(shadow: &Arc<Shadow>, ranges: &[(usize, usize)]) {
+    if shadow.elide_fetched(ranges) {
+        WATCHED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::downgrade(shadow));
     }
 }
 
@@ -377,15 +401,16 @@ impl Shadow {
         }
     }
 
-    /// `ranges` (offsets in the copy) were fetched from the card's side: shaders wrote them. May promote.
-    pub(super) fn elide_fetched(&self, ranges: &[(usize, usize)]) {
+    /// `ranges` (offsets in the copy) were fetched from the card's side: shaders wrote them. May
+    /// promote. True the first time the copy is watched, so the caller puts it in [`WATCHED`].
+    pub(super) fn elide_fetched(&self, ranges: &[(usize, usize)]) -> bool {
         if self.window
             || self.len < min_bytes()
             || ranges.is_empty()
             || self.elide.load(Ordering::Acquire) != OBSERVING
             || self.card.is_none()
         {
-            return;
+            return false;
         }
         let mut pieces: Vec<usize> = Vec::with_capacity(ranges.len());
         for &(lo, hi) in ranges {
@@ -398,16 +423,22 @@ impl Shadow {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .fetch(mode(), crate::frame::current(), &pieces);
+        let first = self
+            .elide_track
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fetches
+            == 1;
         if demote {
             self.elide_demote("uploads and fetches over the same pieces");
-            return;
+            return false;
         }
         if !promote {
-            return;
+            return first;
         }
         if has_overlap(self.start, self.len, self.id) {
             self.elide_demote("another host copy of the same memory");
-            return;
+            return false;
         }
         if self
             .elide
@@ -424,6 +455,7 @@ impl Shadow {
                 "copy left out of the copy-back: nothing but shaders wrote it for {WARMUP_FRAMES} frames (VICTORY_COPYBACK_ELIDE)"
             );
         }
+        first
     }
 
     /// Statistics when a copy goes.
