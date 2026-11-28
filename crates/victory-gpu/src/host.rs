@@ -373,6 +373,29 @@ pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> window
     made
 }
 
+/// Memory the card touches every frame (render targets, depth, unordered
+/// access): kept on the card before other memory when the system has to
+/// move some to the PC's (`ID3D12Device1::SetResidencyPriority`, high).
+/// All memory was normal priority, so over budget (13.5 GB in use against a
+/// budget of 12.7-14 GB on a 16 GB card, the budget changing each frame) the
+/// system could move render targets as soon as textures. `VICTORY_RESIDENCY_PRIORITY=0`:
+/// not asked, as before. Counted ([`PRIORITIZED`]).
+pub(crate) fn keep_on_card(device: &ID3D12Device, object: &impl Interface) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_RESIDENCY_PRIORITY").is_none_or(|v| v != "0")) {
+        return;
+    }
+    let (Ok(device), Ok(object)) = (device.cast::<ID3D12Device1>(), object.cast::<ID3D12Pageable>()) else {
+        return;
+    };
+    // SAFETY: a live resource of the device's; one object, one priority.
+    let set = unsafe { device.SetResidencyPriority(1, &Some(object), &D3D12_RESIDENCY_PRIORITY_HIGH) };
+    PRIORITIZED[usize::from(set.is_err())].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Memory asked to stay on the card ([`keep_on_card`]), and asks refused.
+pub(crate) static PRIORITIZED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// Times, microseconds and the longest of [`resident`].
 static RESIDENT: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
@@ -1241,6 +1264,41 @@ mod tests {
     }
 
     use super::*;
+
+    /// A render target asked to stay on the card is counted as asked, not
+    /// refused (on the WARP device, which takes the call).
+    #[test]
+    fn a_render_target_is_asked_to_stay_on_the_card() {
+        let Ok(adapter) = warp_adapter() else { return };
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: a plain device on the software adapter.
+        if unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device) }.is_err() {
+            return;
+        }
+        let device = device.unwrap();
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 64,
+            Height: 64,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let mut target: Option<ID3D12Resource> = None;
+        // SAFETY: a plain committed texture of the device's.
+        unsafe {
+            device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET, None, &mut target)
+        }
+        .unwrap();
+        let [asked, refused] = [0, 1].map(|i| PRIORITIZED[i].load(Ordering::Relaxed));
+        keep_on_card(&device, target.as_ref().unwrap());
+        assert_eq!(PRIORITIZED[0].load(Ordering::Relaxed), asked + 1);
+        assert_eq!(PRIORITIZED[1].load(Ordering::Relaxed), refused);
+    }
 
     #[test]
     fn warp_adapter_accepts_only_software() {
@@ -11764,7 +11822,7 @@ impl Host {
             return;
         };
         tracing::info!(
-            "video memory as the system counts it, {}: the card's own: budget {} MB, in use {} MB, {} MB could still be reserved, {} MB reserved; the PC's shared with the card: budget {} MB, in use {} MB, {} MB could still be reserved, {} MB reserved (the layer reserves none)",
+            "video memory as the system counts it, {}: the card's own: budget {} MB, in use {} MB, {} MB could still be reserved, {} MB reserved; the PC's shared with the card: budget {} MB, in use {} MB, {} MB could still be reserved, {} MB reserved (the layer reserves none); {} render targets, depth and unordered textures asked to stay on the card ({} refused)",
             when,
             own[0] >> 20,
             own[1] >> 20,
@@ -11773,7 +11831,9 @@ impl Host {
             shared[0] >> 20,
             shared[1] >> 20,
             shared[2] >> 20,
-            shared[3] >> 20
+            shared[3] >> 20,
+            PRIORITIZED[0].load(Ordering::Relaxed),
+            PRIORITIZED[1].load(Ordering::Relaxed)
         );
     }
 
