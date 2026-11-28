@@ -45,6 +45,12 @@ impl Index {
         self.most.clear();
     }
 
+    /// Whether no ranges were indexed. A journal built by hand, without the
+    /// calls that keep the index, still has its old walk to answer with.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
     /// Whether one of the indexed ranges holds pages `[first, last)`.
     #[inline]
     pub(crate) fn holds(&self, first: usize, last: usize) -> bool {

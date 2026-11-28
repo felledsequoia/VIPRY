@@ -744,9 +744,10 @@ fn ask_rest(ranges: &[(usize, usize)]) {
 
 /// Whether the journal's asking ahead holds pages `[first, last)`.
 fn covers(j: &Journal, first: usize, last: usize) -> bool {
-    if ahead_search::on() {
+    let indexed = ahead_search::on();
+    if indexed && !j.search.is_empty() {
         j.search.holds(first, last)
-    } else if j.ordered {
+    } else if !indexed && j.ordered {
         read_journal::contains_interval(&j.ahead, first, last)
     } else {
         j.ahead.iter().any(|&(a, b)| a <= first && last <= b)
