@@ -62,6 +62,10 @@ pub(super) struct Placed {
 }
 
 impl Placed {
+    pub(super) fn reads_cpu(&self) -> bool {
+        self.from.is_some()
+    }
+
     /// Whether flights that write `written` are waited for.
     pub(super) fn waits(&self, written: &[(usize, usize)]) -> Waits {
         let source = touches(written, self.src, self.src + self.len);
