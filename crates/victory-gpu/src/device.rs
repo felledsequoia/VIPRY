@@ -29,9 +29,11 @@ pub static IID: Iid = guid(
 );
 
 /// The levels the device answers to, as on PC: `ID3D12Device1` to
-/// `ID3D12Device8`, and `ID3D12Device11`, which the title creates
-/// its device as. Each level's table is the one before plus its methods.
-const LEVEL_IIDS: [Iid; 9] = [
+/// `ID3D12Device11`, which the title creates its device as (on PC it
+/// derives from `ID3D12Device10`, which derives from `ID3D12Device9`).
+/// Each level's table is the one before plus its methods. The ids are the
+/// Windows SDK's (d3d12.h).
+const LEVEL_IIDS: [Iid; 11] = [
     guid(
         0x77acce80,
         0x638e,
@@ -81,12 +83,27 @@ const LEVEL_IIDS: [Iid; 9] = [
         [0x9b, 0x52, 0x9b, 0x42, 0xa4, 0x84, 0xd5, 0xc9],
     ),
     guid(
+        0x4c80e962,
+        0xf032,
+        0x4f60,
+        [0xbc, 0x9e, 0xeb, 0xc2, 0xcf, 0xa1, 0xd8, 0x3c],
+    ),
+    guid(
+        0x517f8718,
+        0xaa66,
+        0x49f9,
+        [0xb0, 0x2b, 0xa7, 0xab, 0x89, 0xc0, 0x60, 0x31],
+    ),
+    guid(
         0x5405c344,
         0xd457,
         0x444e,
         [0xb4, 0xdd, 0x23, 0x66, 0xe4, 0x5a, 0xee, 0x39],
     ),
 ];
+
+/// `ID3D12Device11` in [`LEVEL_IIDS`].
+const DEVICE11: usize = 10;
 
 /// Whether `iid` names the device: its first interface or a newer level.
 pub(crate) fn is_device(iid: *const Iid) -> bool {
@@ -163,6 +180,37 @@ pub extern "system" fn create(
 /// we have (the title, April 2026, versus Minecraft, March 2022);
 /// look for a better one if a title breaks the rule.
 static NEWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The build of the game runtime stub linked into the title, as the first
+/// `InitializeApiImpl*` call passes it (major in the high 32 bits, minor in
+/// the low); 0 until then.
+static RUNTIME_BUILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The oldest runtime stub build known to come with the newer layouts:
+/// 26100.7901, the title's (April 2026). Newer stubs
+/// pass later builds, such as 26100.9661. Builds
+/// between Minecraft's (March 2022, older layouts) and this one are not
+/// known either way.
+pub const NEWER_LAYOUT_BUILD: u64 = (26100 << 32) | 7901;
+
+/// Records the runtime stub build the title initialised with (`xgameruntime`
+/// calls this). The first one counts: the title's own image initialises the
+/// runtime before the DLLs it loads do, and those may be built with other
+/// stubs.
+pub fn note_runtime_build(build: u64) {
+    use std::sync::atomic::Ordering;
+    let _ = RUNTIME_BUILD.compare_exchange(0, build, Ordering::Relaxed, Ordering::Relaxed);
+}
+
+/// Whether a device created as `iid`, for a title whose runtime stub is
+/// `build` (0 when unknown), has the newer list and queue layouts: a stub
+/// at least [`NEWER_LAYOUT_BUILD`], or the device asked for as
+/// `ID3D12Device11` (which titles before the newer layouts did not do).
+/// shortcut: for an older or unknown stub the creation interface is the
+/// only sign we have.
+fn layout_is_newer(iid: &Iid, build: u64) -> bool {
+    build >= NEWER_LAYOUT_BUILD || *iid == LEVEL_IIDS[DEVICE11]
+}
 
 pub(crate) fn newer() -> bool {
     NEWER.load(std::sync::atomic::Ordering::Relaxed)
@@ -747,14 +795,45 @@ mod tests {
     #[test]
     fn newer_device_levels_are_the_same_device() {
         // ID3D12Device11, as the title asks for it.
-        let (hr, device) = create_as(&LEVEL_IIDS[8]);
+        let (hr, device) = create_as(&LEVEL_IIDS[DEVICE11]);
         assert_eq!((hr, device), (S_OK, super::device()));
         let mut same = std::ptr::null();
         assert_eq!(query_interface(device, &LEVEL_IIDS[4], &mut same), S_OK);
         assert_eq!(same, device);
+        // ID3D12Device9 and 10, which Device11 derives from.
+        for level in [8, 9] {
+            let mut same = std::ptr::null();
+            assert_eq!(query_interface(device, &LEVEL_IIDS[level], &mut same), S_OK);
+            assert_eq!(same, device);
+        }
         // A Device8 method we have not written fails without crashing.
         let missing = slot::<extern "system" fn() -> HRESULT>(device, 0x3a0);
         assert_eq!(missing(), E_NOTIMPL);
+    }
+
+    /// A title whose runtime stub is the title's build or newer (such as
+    /// 26100.9661) gets the newer layouts whatever interface it creates the
+    /// device as; an older or unknown stub only as `ID3D12Device11`.
+    #[test]
+    fn the_layouts_follow_the_runtime_build() {
+        let stub_build = (26100 << 32) | 9661;
+        assert!(layout_is_newer(&IID, stub_build));
+        assert!(layout_is_newer(&LEVEL_IIDS[3], NEWER_LAYOUT_BUILD));
+        assert!(!layout_is_newer(&IID, NEWER_LAYOUT_BUILD - 1));
+        assert!(!layout_is_newer(&IID, 0));
+        assert!(layout_is_newer(&LEVEL_IIDS[DEVICE11], 0));
+        assert!(!layout_is_newer(&LEVEL_IIDS[DEVICE11 - 1], 0));
+    }
+
+    /// `D3D12CreateDevice` hands out the one device for levels up to 12_2.
+    #[test]
+    fn creation_by_feature_level() {
+        let mut device = std::ptr::null();
+        assert_eq!(create_with_level(std::ptr::null(), 0xc000, &IID, &mut device), S_OK);
+        assert_eq!(device, super::device());
+        let mut none = std::ptr::null();
+        assert_eq!(create_with_level(std::ptr::null(), 0xc300, &IID, &mut none), UNSUPPORTED);
+        assert!(none.is_null());
     }
 
     /// A device child, and the DXGI device, hand out the device as any
