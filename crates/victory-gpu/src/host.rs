@@ -3598,7 +3598,7 @@ fn late_helper() {
             if fence_check::on() {
                 #[cfg(feature = "diagnostics")]
                 let _card = crate::timeline::card_wait(Some(target));
-                if let Err(e) = unsafe { fence_check::wait(&host.fence, target, event) } {
+                if let Err(e) = fence_check::wait(&host.fence, target, event) {
                     fail(format_args!("late helper: {e}"));
                 }
             } else if host.fence.SetEventOnCompletion(target, event).is_ok() {
