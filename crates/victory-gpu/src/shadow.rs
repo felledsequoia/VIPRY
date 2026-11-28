@@ -35,6 +35,7 @@ use card_cpu::{CardCpu, Sides};
 mod small_bar;
 mod take_batch;
 mod shared_lookups;
+mod window_reuse;
 pub(crate) mod under_fused;
 use under_fused::{Compared, UNDER_NS, under_fused, under_ns};
 
@@ -6343,15 +6344,22 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         }
     }
     let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
+    let reuse = window_reuse::on();
     let (start, len) = if unsized_ask && tails() {
-        let there = map.range((cell, 0)..=(address, u64::MAX)).map(|(key, _)| *key);
+        let there = window_reuse::canonical_in(&map, cell, address);
         longest_tail(there, address, end).unwrap_or_else(|| tail_of(address, end))
     } else if any && fine() && !unsized_ask {
         // The windows that begin in the ask's cell at or below the ask (one
         // that begins in a cell below and reaches this far is passed over:
         // the ask then makes its own).
-        let there = map.range((cell, 0)..=(address, u64::MAX)).map(|(key, _)| *key);
+        let from = if reuse { address.saturating_sub(window_reuse::max_len()) } else { cell };
+        let there = window_reuse::canonical_in(&map, from, address);
         holder(there, address, end).unwrap_or(named)
+    } else if !unsized_ask && reuse {
+        if let Some(shadow) = window_reuse::try_alias(&mut map, named, note) {
+            return Some(shadow);
+        }
+        named
     } else {
         named
     };
@@ -6364,7 +6372,9 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     if let Some(placed) = crate::port::place_for(start, len, true).or_else(|| crate::inplace::place_for(start, len, true)) {
         let shadow = Arc::new(Shadow::placed(placed, start, len, true));
         note(&shadow);
-        map.insert((start, len), shadow.clone());
+        let retired = window_reuse::insert(&mut map, (start, len), shadow.clone(), reuse);
+        drop(map);
+        window_reuse::retire_all(retired);
         return Some(shadow);
     }
     // One buffer in the card's memory, filled by the CPU through the bus.
@@ -6377,7 +6387,9 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         shadow.mapped = true;
         let shadow = Arc::new(shadow);
         note(&shadow);
-        map.insert((start, len), shadow.clone());
+        let retired = window_reuse::insert(&mut map, (start, len), shadow.clone(), reuse);
+        drop(map);
+        window_reuse::retire_all(retired);
         return Some(shadow);
     }
     // With room for windows on the card (`window_card_most`): shaders get a
@@ -6420,7 +6432,9 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         carded(&shadow);
     }
     note(&shadow);
-    map.insert((start, len), shadow.clone());
+    let retired = window_reuse::insert(&mut map, (start, len), shadow.clone(), reuse);
+    drop(map);
+    window_reuse::retire_all(retired);
     Some(shadow)
 }
 
