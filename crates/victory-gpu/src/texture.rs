@@ -25,6 +25,7 @@ pub(crate) mod slot_delta;
 pub(crate) mod stage_why;
 pub(crate) mod twin_skip;
 pub(crate) mod upload_idle;
+mod turns;
 pub(crate) mod upload_thread;
 
 use std::collections::HashMap;
@@ -168,6 +169,8 @@ struct Last {
     /// first checks, and after the hash found a change the guard had not
     /// seen ([`hot_textures`]). 0: not checked under the guard yet.
     hot_until: u64,
+    /// The frame the hash last found a change ([`turns`]).
+    changed: u64,
     /// The frame a guarded texture was last read and digested whole in, as
     /// the guard's check read it before the read ([`look_once`]). Noted
     /// only where all of it was read: not for a partly mapped texture, a
@@ -180,6 +183,15 @@ struct Last {
     /// What the last asking of a CPU-written linear plane found
     /// (`VICTORY_PLANE_SAME=1`; [`plane_same`]).
     plane: plane_same::State,
+}
+
+impl Last {
+    /// The memory's hash is `hash`; a change made this check starts a new
+    /// run of checks at every frame, so it is not passed over by the turns.
+    fn found(&mut self, hash: Digest) {
+        self.hash = Some(hash);
+        self.changed = crate::frame::current();
+    }
 }
 
 /// Frames a guarded texture is hashed at every check from its first check,
@@ -1809,6 +1821,13 @@ impl Staging {
             }
             blind = unwritten;
         }
+        // At rest and not its turn, a texture is hashed every fourth check
+        // (`VICTORY_TEXTURE_TURNS`). A change the hash found resets the rest.
+        if !alone && !exact && last.hash.is_some() && turns::on()
+            && turns::rest(crate::frame::current(), last.changed, start)
+        {
+            return 0;
+        }
         // A change the guard did not see: hashed at every check for a while.
         let found_blind = |last: &mut Last| {
             if blind && hot_textures() {
@@ -1868,7 +1887,7 @@ impl Staging {
                 if last.hash == Some(hash) {
                     return false;
                 }
-                last.hash = Some(hash);
+                last.found(hash);
                 if read.iter().all(|&b| b == 0) {
                     return false;
                 }
@@ -1897,7 +1916,7 @@ impl Staging {
                 if last.hash == Some(hash) {
                     return size;
                 }
-                last.hash = Some(hash);
+                last.found(hash);
                 found_blind(last);
                 self.detile(tiled);
                 #[cfg(feature = "diagnostics")]
@@ -1915,7 +1934,7 @@ impl Staging {
         if last.hash == Some(hash) {
             return size;
         }
-        last.hash = Some(hash);
+        last.found(hash);
         found_blind(last);
         self.detile(tiled);
         #[cfg(feature = "diagnostics")]
@@ -1939,7 +1958,7 @@ impl Staging {
             note_looked(last, looked, blind_look, size);
             let hash = digest(read);
             if last.hash != Some(hash) {
-                last.hash = Some(hash);
+                last.found(hash);
                 self.detile(read);
             }
             true
@@ -1979,7 +1998,7 @@ impl Staging {
             note_looked(last, looked, blind_look, size);
             let hash = digest(read);
             if last.hash != Some(hash) {
-                last.hash = Some(hash);
+                last.found(hash);
                 self.detile(read);
                 changed = true;
             }
@@ -2012,7 +2031,7 @@ impl Staging {
                 crate::watch::change_over();
             }
             if got != 0 {
-                last.hash = Some(digest(read));
+                last.found(digest(read));
                 self.detile(read);
             }
             got
