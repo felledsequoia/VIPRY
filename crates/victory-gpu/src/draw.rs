@@ -24,6 +24,8 @@ use crate::host::HostList;
 use crate::object::This;
 use crate::pipeline::host::HostPipeline;
 
+mod bvh_self_copy;
+
 /// Shader interface metadata shared by every pipeline variant and draw.
 pub(crate) struct TablePlan {
     groups: Vec<TableGroup>,
@@ -3879,6 +3881,11 @@ impl State {
         };
         if !p.compute {
             once!("a dispatch with a graphics pipeline");
+            return;
+        }
+        // The builder's copy of a structure onto itself changes nothing.
+        let whole = flags & THREAD_DIMENSIONS == 0 || x % 32 == 0;
+        if self.bvh_self_copy_skips(p, whole) {
             return;
         }
         let timed = timed.map(|began| crate::memory::builder_time(0, began));
