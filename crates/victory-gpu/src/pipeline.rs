@@ -1082,6 +1082,8 @@ mod make;
 #[cfg(windows)]
 mod overflow_room;
 #[cfg(windows)]
+mod panic_done;
+#[cfg(windows)]
 mod spare;
 #[cfg(windows)]
 mod wait_each;
