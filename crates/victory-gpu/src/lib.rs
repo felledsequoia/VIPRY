@@ -28,6 +28,8 @@ pub use cb_ring::title_image;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod fence_asks;
 #[cfg(windows)]
+mod coalesce;
+#[cfg(windows)]
 mod compose;
 pub mod console;
 #[cfg(all(windows, feature = "diagnostics"))]

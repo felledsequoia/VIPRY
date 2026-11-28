@@ -771,6 +771,7 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
     touched.sort_unstable_by_key(|weak| weak.as_ptr() as usize);
     touched.dedup_by(|a, b| a.ptr_eq(b));
     let fetched = RELAY_FETCHED.load(Ordering::Acquire);
+    let gap = crate::coalesce::gap_bytes();
     for weak in touched {
         let Some(shadow) = weak.upgrade() else {
             continue;
@@ -781,7 +782,23 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
             .filter(|c| c.touched.swap(false, Ordering::AcqRel))
             .map(|c| {
                 let mut dirty = c.dirty.lock().unwrap_or_else(|e| e.into_inner());
-                let ranges = joined(std::mem::take(&mut *dirty));
+                let mut ranges = joined(std::mem::take(&mut *dirty));
+                if gap > 0 && ranges.len() > 1 {
+                    let base = shadow.start as usize;
+                    let mut blocked: Vec<(usize, usize)> = if shadow.writes_pending() {
+                        shadow
+                            .pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .iter()
+                            .map(|&(a, e)| (a.saturating_sub(base), e.saturating_sub(base)))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    blocked.sort_unstable();
+                    ranges = crate::coalesce::merge_gaps(&ranges, gap, &blocked);
+                }
                 if relay() {
                     let mut sent = c.sent.lock().unwrap_or_else(|e| e.into_inner());
                     sent.forget(fetched);
