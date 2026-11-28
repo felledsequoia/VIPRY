@@ -1482,6 +1482,8 @@ fn plane_pass() -> Option<&'static PlanePass> {
                     NodeMask: 0,
                 })
                 .ok()?;
+            #[cfg(feature = "diagnostics")]
+            crate::fault_va::descriptor_heap("the plane pass's views", &views);
             Some(PlanePass {
                 cpu: views.GetCPUDescriptorHandleForHeapStart().ptr,
                 gpu: views.GetGPUDescriptorHandleForHeapStart().ptr,
@@ -2913,6 +2915,20 @@ static LINE_MOVED: std::sync::Condvar = std::sync::Condvar::new();
 
 fn line() -> std::sync::MutexGuard<'static, Line> {
     LINE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Diagnostics (`crate::fence_asks`): the flights in the line, the first
+/// one's value, the last value, settling; how far the card has run on the
+/// host's fence; the device's removed reason (`Ok` when not removed).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn line_state() -> Option<(Option<(usize, Option<u64>, u64, bool)>, u64, windows::core::Result<()>)> {
+    let host = host()?;
+    let line = LINE.try_lock().ok().map(|l| {
+        let first = l.line.iter().find_map(|x| if let Late::Run(f) = x { Some(f.fence) } else { None });
+        (l.line.len(), first, l.target, l.settling)
+    });
+    // SAFETY: plain queries of the host's fence and device.
+    Some(unsafe { (line, host.fence.GetCompletedValue(), host.device.GetDeviceRemovedReason()) })
 }
 
 /// Why flights were settled ([`LATE_STATS`]' places from 2 on).
@@ -6739,6 +6755,8 @@ impl Host {
                             NodeMask: 0,
                         })
                         .ok()?;
+                    #[cfg(feature = "diagnostics")]
+                    crate::fault_va::descriptor_heap("the null view", &heap);
                     let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
                         Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT,
                         ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
@@ -6773,6 +6791,8 @@ impl Host {
                             NodeMask: 0,
                         })
                         .ok()?;
+                    #[cfg(feature = "diagnostics")]
+                    crate::fault_va::descriptor_heap("the null sampler", &heap);
                     let desc = D3D12_SAMPLER_DESC {
                         Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
                         AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,

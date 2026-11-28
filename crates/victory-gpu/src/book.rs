@@ -342,6 +342,9 @@ pub(crate) fn made(resource: &ID3D12Resource, what: impl FnOnce() -> String) {
         return with(|b| *b.unknown.entry(format!("f{} flags {:#x}", desc.Format.0, desc.Flags.0)).or_default() += 1);
     };
     let what = what();
+    if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
+        crate::fault_va::range("buffer", &what, start, size.max(1));
+    }
     let now = crate::host::now_ms();
     let id = with(|b| b.add(raw, start, size.max(1), what, now));
     watch(&object, id);
@@ -367,7 +370,9 @@ pub(crate) fn block(heap: &ID3D12Heap, resource: &ID3D12Resource, offset: u64, b
         {
             return None;
         }
-        Some(b.add(raw, at.checked_sub(offset)?, bytes, "a block of textures".into(), now))
+        let start = at.checked_sub(offset)?;
+        crate::fault_va::range("block", "a block of textures", start, bytes);
+        Some(b.add(raw, start, bytes, "a block of textures".into(), now))
     });
     if let Some(id) = id {
         watch(&heap, id);
@@ -413,6 +418,8 @@ pub(crate) fn root(gpu: u64, bytes: u64) {
             roots.pop_front();
         }
         roots.push_back((crate::host::now_ms(), gpu, bytes));
+        drop(roots);
+        crate::fault_va::root(gpu, bytes, || with(|b| b.alive(gpu)));
     }
 }
 

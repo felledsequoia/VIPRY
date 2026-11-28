@@ -145,5 +145,21 @@ pub fn title_wait(base: usize) -> String {
             }
         }
     }
-    out + "; " + &crate::queue::held_summary()
+    out + "; " + &crate::queue::held_summary() + "; " + &card_state()
+}
+
+/// How far the card has run on the host's fence, against the flights the
+/// relay waits for, and whether the device was removed: a card that
+/// stopped (a fault) from a wait that missed its value.
+fn card_state() -> String {
+    let Some((line, ran, removed)) = crate::host::line_state() else {
+        return "no host".into();
+    };
+    let line = match line {
+        Some((n, first, last, settling)) => {
+            format!("flights in the line {n} (the first's value {first:?}, the last value {last}, settling {settling})")
+        }
+        None => "the flights' line is locked".into(),
+    };
+    format!("{line}; the card has run up to {ran}; device removed: {:?}", removed.err().map(|e| e.code()))
 }

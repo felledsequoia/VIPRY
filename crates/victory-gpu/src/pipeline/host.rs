@@ -728,6 +728,8 @@ pub(crate) fn table_heap() -> Option<&'static ID3D12DescriptorHeap> {
             })
         }
         .ok()?;
+        #[cfg(feature = "diagnostics")]
+        crate::fault_va::descriptor_heap("the sampler tail", &heap);
         let desc = D3D12_SAMPLER_DESC {
             Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
             AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,

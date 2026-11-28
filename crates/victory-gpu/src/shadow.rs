@@ -677,6 +677,12 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     if made.is_none() {
         WINDOW_MAPPED_BYTES.fetch_sub(size, Ordering::Relaxed);
     }
+    #[cfg(feature = "diagnostics")]
+    if let Some((buffer, _)) = &made {
+        // SAFETY: a live buffer.
+        let start = unsafe { buffer.GetGPUVirtualAddress() };
+        crate::fault_va::range("BAR window", "a window in card memory the CPU maps", start, size);
+    }
     made
 }
 

@@ -247,6 +247,8 @@ impl Composer {
                         NodeMask: 0,
                     })?
             };
+            #[cfg(feature = "diagnostics")]
+            crate::fault_va::descriptor_heap("the compose pass's views", &heap);
             self.views.push(heap);
         }
         let views = &self.views[slot];
