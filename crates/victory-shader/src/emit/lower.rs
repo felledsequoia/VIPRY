@@ -33,6 +33,7 @@ mod cbv_raw;
 type Why = &'static str;
 
 mod alike;
+pub(super) mod zero_mask;
 mod nan_scrub;
 use nan_scrub::nan_scrub;
 #[cfg(test)]
@@ -3916,6 +3917,11 @@ impl<'a> Lower<'a> {
             None => (v, false),
         };
         let &m = self.x.st.masks.get(&lo).ok_or(LANE_MASK)?;
+        // No lane contributes a bit to an identically empty mask. Both dwords
+        // are zero even when the other host wave skips this block.
+        if zero_mask::on() && m == Bool::FALSE {
+            return Ok(self.s.m.i32(0));
+        }
         // A mask that holds lanes outside EXEC where it is written (the complement of one,
         // say) is the ballot of the lanes that are there: all of them, where two exchanging
         // host waves know every lane runs that block.
