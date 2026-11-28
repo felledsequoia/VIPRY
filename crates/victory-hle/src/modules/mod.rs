@@ -42,6 +42,8 @@ pub mod title_cores;
 pub(crate) mod title_used;
 pub mod xasync;
 pub mod xg;
+#[cfg(windows)]
+pub mod xaudio2;
 pub mod xgame;
 pub mod xgameruntime;
 pub mod xgamesave;
@@ -75,6 +77,8 @@ pub(crate) fn all() -> Vec<HleModule> {
     all.push(media::module());
     #[cfg(windows)]
     all.push(media::readers());
+    #[cfg(windows)]
+    all.push(xaudio2::module());
     #[cfg(windows)]
     all.push(dstorage::module());
     #[cfg(windows)]
