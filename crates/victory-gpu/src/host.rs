@@ -2780,9 +2780,10 @@ mod relay_tests {
 /// all at once ran the slots out before (run 45).
 fn late_most() -> usize {
     static MOST: OnceLock<usize> = OnceLock::new();
-    *MOST.get_or_init(|| {
+    let most = *MOST.get_or_init(|| {
         std::env::var("VICTORY_LATE_WAIT_LISTS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(256).max(1)
-    })
+    });
+    settle_room::lists(most)
 }
 
 /// Whether a submission with bottom-of-pipe writes may fly
@@ -3269,7 +3270,7 @@ fn stale_of(
         // copy of its own there. With [`card_steps`] the pages of the
         // title's ring of constants come here too, which were waited for
         // before: hundreds of short runs each, at about 1.5 us a run.
-        let mut runs_left = if card_steps::stage() > 0 { 4096 } else { 512 };
+        let mut runs_left = settle_room::runs(if card_steps::stage() > 0 { 4096 } else { 512 });
         spans.retain(|(shadow, from, to)| shadow.merge_under_writes(*from, *to - *from, &mut runs_left));
         return spans;
     }
@@ -4006,6 +4007,7 @@ mod place;
 pub(crate) mod rec;
 mod release;
 mod scratch_any;
+mod settle_room;
 mod send;
 mod send_part;
 mod prelude_pool;
