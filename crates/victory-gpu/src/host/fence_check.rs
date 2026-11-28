@@ -33,7 +33,7 @@ pub(crate) unsafe fn wait(fence: &ID3D12Fence, target: u64, event: HANDLE) -> Re
     }
     let status = unsafe { WaitForSingleObject(event, INFINITE) };
     if status != WAIT_OBJECT_0 {
-        return Err(format!("fence wait failed: {status:#x}"));
+        return Err(format!("fence wait failed: {status:?}"));
     }
     let completed = unsafe { fence.GetCompletedValue() };
     if !reached(completed, target) {
