@@ -32,6 +32,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
+// `VICTORY_LAND_SPIN`.
+mod spin;
+
 /// The unit pieces are cut in (of title memory), and the guards' blocks.
 pub(crate) const BLOCK: usize = 64 << 10;
 /// The unit title memory is there or not in.
@@ -205,6 +208,7 @@ struct Pool {
     /// One batch at a time.
     turn: Mutex<()>,
     threads: usize,
+    spin: spin::Fast,
 }
 
 struct State {
@@ -236,6 +240,7 @@ impl Pool {
             idle: Condvar::new(),
             turn: Mutex::new(()),
             threads,
+            spin: spin::Fast::new(),
         }));
         for i in 1..threads {
             // (A helper that is not there is only missed.)
@@ -256,6 +261,12 @@ impl Pool {
         let mut priority = crate::cores::Priority::new();
         let mut state = self.state();
         loop {
+            if spin::on() {
+                drop(state);
+                self.spin.help(&mut priority);
+                state = self.state();
+                continue;
+            }
             let Some((work, i)) = take(&mut state) else {
                 state = self.more.wait(state).unwrap_or_else(|e| e.into_inner());
                 continue;
@@ -288,6 +299,16 @@ impl Pool {
         // SAFETY: the lifetime is left out only until this call returns, and
         // it does not before no helper is inside `f` and none can enter.
         let work = Work(unsafe { std::mem::transmute::<*const (dyn Fn(usize) + Sync + '_), *const (dyn Fn(usize) + Sync + 'static)>(f) });
+        if spin::on() {
+            if self.spin.enter_spin_mode() {
+                self.more.notify_all();
+            }
+            self.spin.each(count, work, f);
+            return;
+        }
+        if self.spin.leave_spin_mode() {
+            self.spin.wake_sleepers();
+        }
         let mut state = self.state();
         (state.work, state.next, state.count, state.panicked) = (Some(work), 0, count, false);
         drop(state);
