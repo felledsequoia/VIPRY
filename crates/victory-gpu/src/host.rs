@@ -4012,6 +4012,8 @@ fn late_line(frames: f64) {
 
 pub(crate) mod aside;
 pub(crate) mod awake;
+// `VICTORY_HEAP_PASS_AT_SUBMIT`.
+mod heap_pass_submit;
 mod card_steps;
 mod card_bound;
 mod dynamic_wait;
@@ -5612,6 +5614,12 @@ impl Host {
             return;
         }
         late_threads();
+        // The heap pass's results are needed before the steps are looked at.
+        if heap_pass_submit::at_submit() {
+            for list in &lists {
+                list.host().take_coming();
+            }
+        }
         if let Some(cut) = {
             let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
             card_steps::cut_for(&runs)
@@ -5947,6 +5955,11 @@ impl Host {
         let called = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
         crate::copystat::submission_begins();
+        if heap_pass_submit::at_submit() {
+            for run in runs {
+                run.take_coming();
+            }
+        }
         // One submission at a time from preparation to copy-back: snapshots
         // and the ranges shaders write are per host copy, not per submission.
         let mut stage = crate::timeline::span("submit: the submission lock");
@@ -6866,7 +6879,9 @@ impl HostList {
         }
         self.batches_common();
         self.card_budget_out();
-        self.take_coming();
+        if !heap_pass_submit::at_submit() {
+            self.take_coming();
+        }
         #[cfg(feature = "diagnostics")]
         if let Some((heap, back)) = self.stamps() {
             let count = (self.notes.lock().unwrap_or_else(|e| e.into_inner()).len() as u32).min(STAMPS - 1);

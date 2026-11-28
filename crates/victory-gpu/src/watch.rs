@@ -35,6 +35,8 @@ mod ask_noreset;
 mod ask_ranges;
 // `VICTORY_PLACEHOLDER_MAP`.
 mod placeholders;
+// `VICTORY_AHEAD_SEARCH`.
+mod ahead_search;
 // `VICTORY_FAULT_FIRST`.
 mod fault_first;
 // `VICTORY_FAULT_RETRY`.
@@ -170,11 +172,22 @@ struct Journal {
     /// `ahead` was made by [`ask_by_reservation`]: starts and ends both in
     /// increasing order, so a range is looked up by bisection ([`covers`]).
     ordered: bool,
+    /// The sorted index used with `VICTORY_AHEAD_SEARCH` ([`covers`]).
+    search: ahead_search::Index,
     ahead_asked: u64,
     /// The ahead asking stands for a whole submission ([`ask_once`]): no
     /// other ahead asking is made, and `ahead` stays, until
     /// [`ask_once_end`].
     kept: bool,
+}
+
+impl Journal {
+    /// Keeps the sorted index of `ahead` ready when the switch is on.
+    fn index_ahead(&mut self) {
+        if ahead_search::on() {
+            self.search.set(&self.ahead);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -184,6 +197,7 @@ impl Journal {
         parts: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()),
         ahead: Vec::new(),
         ordered: false,
+        search: ahead_search::Index::new(),
         ahead_asked: 0,
         kept: false,
     };
@@ -200,6 +214,7 @@ static JOURNAL: RwLock<Journal> = RwLock::new(Journal {
     parts: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()),
     ahead: Vec::new(),
     ordered: false,
+    search: ahead_search::Index::new(),
     ahead_asked: 0,
     kept: false,
 });
@@ -440,6 +455,7 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
     j.ahead_asked = next_asking();
     j.ahead = asked;
     j.ordered = ordered;
+    j.index_ahead();
     let now = j.ahead_asked;
     for (page, parts) in written {
         j.note(page, parts, now);
@@ -684,6 +700,9 @@ fn ask_rest(ranges: &[(usize, usize)]) {
     let _all = ask_ranges::AskingMany::hold(want);
     let mut ahead = {
         let mut j = journal_mut();
+        if ahead_search::on() {
+            j.search.clear();
+        }
         std::mem::take(&mut j.ahead)
     };
     // `ask_ahead` leaves a range that lies alone to `writes`, which asks
@@ -722,11 +741,15 @@ fn ask_rest(ranges: &[(usize, usize)]) {
     j.kept = !ahead.is_empty();
     j.ahead = ahead;
     j.ordered = ordered;
+    j.index_ahead();
 }
 
 /// Whether the journal's asking ahead holds pages `[first, last)`.
 fn covers(j: &Journal, first: usize, last: usize) -> bool {
-    if j.ordered {
+    let indexed = ahead_search::on();
+    if indexed && !j.search.is_empty() {
+        j.search.holds(first, last)
+    } else if !indexed && j.ordered {
         read_journal::contains_interval(&j.ahead, first, last)
     } else {
         j.ahead.iter().any(|&(a, b)| a <= first && last <= b)
@@ -884,6 +907,7 @@ fn ask_by_reservation(ranges: &[(usize, usize)]) {
     j.kept = !asked.is_empty();
     j.ahead = asked;
     j.ordered = true;
+    j.index_ahead();
 }
 
 /// The submission's one asking stands no longer: its refreshes are done,
@@ -892,6 +916,9 @@ pub(crate) fn ask_once_end() {
     let mut j = journal_mut();
     if j.kept {
         j.kept = false;
+        if ahead_search::on() {
+            j.search.clear();
+        }
         j.ahead.clear();
         journal_seq::bump();
     }
@@ -3824,6 +3851,7 @@ mod parts_tests {
             parts: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()),
             ahead: Vec::new(),
             ordered: false,
+            search: ahead_search::Index::new(),
             ahead_asked: 0,
             kept: false,
         };
