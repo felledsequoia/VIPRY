@@ -3401,7 +3401,7 @@ impl State {
                 let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
                 let first = crate::resource::first_mip(desc);
                 let len = crate::resource::placed_bytes_from(resource, first).unwrap_or(1);
-                let mapped = timed(1, || crate::texture::mapped_bytes(address as *const u8, len as usize));
+                let mapped = timed(1, || crate::texture::mapped_cache::mapped_bytes(index, address, len));
                 if mapped == 0 {
                     HEAP_TEXTURES_AWAY.fetch_add(1, Ordering::Relaxed);
                     #[cfg(feature = "diagnostics")]

@@ -3343,6 +3343,7 @@ pub fn title_memory_reading_now() -> Option<Reading> {
 pub fn title_memory_remapped(at: usize, len: usize) {
     commit_memo::changed(at, len);
     crate::texback::remapped(at, len);
+    crate::texture::mapped_cache::remapped(at, len);
     #[cfg(feature = "diagnostics")]
     crate::unmapped_look::remapped(at, len);
     crate::unmapped_retry::remapped(at, len);
@@ -3358,6 +3359,7 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 pub fn title_memory_unmapping(at: usize, len: usize) {
     commit_memo::changed(at, len);
     crate::texback::remapped(at, len);
+    crate::texture::mapped_cache::remapped(at, len);
     forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     let mut g = title_memory_changed(at, len);
     if CHANGING.get().0 && len != 0 {
