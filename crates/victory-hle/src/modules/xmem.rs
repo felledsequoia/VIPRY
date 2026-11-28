@@ -187,6 +187,9 @@ pub extern "system" fn XMemVirtualAlloc(
     if !at.is_null() && !placeholder {
         victory_gpu::title_memory_allocated(at as usize, size);
     }
+    if !at.is_null() && placeholder {
+        victory_gpu::title_placeholder_reserved(at as usize, size);
+    }
     if !at.is_null() {
         super::title_used::BOOKS.virtual_allocated(base as usize, at as usize, size, kind);
     }

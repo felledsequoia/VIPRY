@@ -33,6 +33,8 @@ use std::sync::{Condvar, Mutex, RwLock};
 
 mod ask_noreset;
 mod ask_ranges;
+// `VICTORY_PLACEHOLDER_MAP`.
+mod placeholders;
 // `VICTORY_FAULT_FIRST`.
 mod fault_first;
 // `VICTORY_FAULT_RETRY`.
@@ -1803,7 +1805,17 @@ fn placeholder(block: usize) -> bool {
             std::ptr::null_mut(),
         )
     };
-    status >= 0 && region.region_type & PLACEHOLDER_RESERVATION != 0
+    if status >= 0 {
+        return region.region_type & PLACEHOLDER_RESERVATION != 0;
+    }
+    // Where the host cannot answer, use the reservations the runtime noted
+    // for the title. Off by default; the host is always asked first.
+    placeholders::holds(block * BLOCK)
+}
+
+/// The runtime reserved `[at, at + len)` as a placeholder for the title.
+pub fn title_placeholder_reserved(at: usize, len: usize) {
+    placeholders::reserved(at, len);
 }
 
 /// The runtime gave the title memory at `[at, at + len)`, allocated or
@@ -3388,6 +3400,7 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    placeholders::freed(at, len);
     commit_memo::changed(at, len);
     crate::shadow::write_combined_freed(at, len);
     if len != 0 {

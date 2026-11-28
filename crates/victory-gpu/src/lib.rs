@@ -28,6 +28,8 @@ pub use cb_ring::title_image;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod fence_asks;
 #[cfg(windows)]
+mod allocator;
+#[cfg(windows)]
 mod coalesce;
 #[cfg(windows)]
 mod compose;
@@ -186,5 +188,6 @@ pub fn texture_memory_remapped(at: usize, len: usize) {
 pub use watch::{
     SoftViews, kernel_writing, soft_view_guards, title_memory_allocated, title_memory_freed, title_memory_made_real,
     title_memory_reading, title_memory_remapped, title_memory_remapping, title_memory_splitting, title_memory_unmapping,
-    title_memory_written, use_lazy_views, use_soft_views, view_watch_flag, writing as kernel_will_write,
+    title_memory_written, title_placeholder_reserved, use_lazy_views, use_soft_views, view_watch_flag,
+    writing as kernel_will_write,
 };
