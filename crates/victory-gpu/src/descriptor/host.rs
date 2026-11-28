@@ -4833,6 +4833,18 @@ fn fits(texture: &ID3D12Resource, mut format: Option<&mut DXGI_FORMAT>, unordere
         format.0 = linear as i32;
     }
     let view = format.as_ref().map_or(0, |f| f.0 as u32);
+    // A typed unordered view in a format the host cannot store to removes
+    // the device; leave its slot null instead. The format checked is the
+    // one the view is made in (`VICTORY_TYPED_UAV_CHECK=1`).
+    let effective = if view == 0 || !typeless { own } else { view };
+    if unordered
+        && super::typed_uav::on()
+        && super::typed_uav::typed(effective)
+        && !super::typed_uav::supports(effective)
+    {
+        once!(view, own, effective, "an unordered view in a format the host cannot store");
+        return false;
+    }
     if view == 0 {
         return !typeless;
     }
