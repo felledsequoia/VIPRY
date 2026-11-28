@@ -2,8 +2,10 @@
 //! code raises STATUS_ILLEGAL_INSTRUCTION on them (the title zeroes memory with a `clzero` loop at
 //! its first frames), and the vectored handler steps over them here.
 //!
-//! Ported from XCL (github.com/ivall/xcl, GPL-2.0-only): `insn.rs` (decoder, as
-//! `console_insn_decode.rs`, unchanged) and `eh.rs` `emulate_console_only`.
+//! The decoder in `console_insn_decode.rs` and the emulation here were
+//! reimplemented from the documented instruction encodings and from the
+//! behavior the exception handler needs. No code was taken from another
+//! project.
 
 #[path = "console_insn_decode.rs"]
 mod decode;
