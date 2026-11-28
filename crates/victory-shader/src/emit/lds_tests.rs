@@ -77,3 +77,49 @@ fn lds_first_init_changes_the_translation_only_when_on() {
     assert_ne!(off.dxil, on.dxil);
     assert_eq!(off.dxil, translate(&native).dxil, "unset is the same as off");
 }
+
+/// A group of 64 threads (one console wave, two host waves) whose waves loop over `ds_add_u32` only,
+/// then read the sum back.
+fn lds_atomic_loop() -> NativeProgram {
+    let mut native = native_of(
+        &[
+            0x3402_0082, // v_lshlrev_b32 v1, 2, v0
+            0x7E04_0281, // v_mov_b32 v2, 1
+            0xBE86_0383, // s_mov_b32 s6, 3
+            0xD800_0000,
+            0x0000_0201, // loop: ds_add_u32 v1, v2
+            0x8086_8106, // s_sub_u32 s6, s6, 1
+            0xBF07_8006, // s_cmp_lg_u32 s6, 0
+            0xBF85_FFFB, // s_cbranch_scc1 loop
+            0xBF8A_0000, // s_barrier
+            0xD8D8_0000,
+            0x0300_0001, // ds_read_b32 v3, v1
+            0xE070_1000,
+            0x8002_0301, // buffer_store_dword v3, v1, s[8:11], 0 offen
+        ],
+        true,
+        64,
+    );
+    let StageIo::Cs(ref mut cs) = native.io else { unreachable!() };
+    cs.rsrc2 |= 1 << 15;
+    native
+}
+
+/// `VICTORY_LDS_LOOP_ATOMICS=1`: LDS atomics in a loop of atomics only are found
+/// ([`lower::LdsOrder::looped`]) and get a fence instead of a meeting of the host waves.
+#[test]
+fn lds_loop_atomics_are_found_and_change_the_translation_only_when_on() {
+    let native = lds_atomic_loop();
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let st = structure::structure(&p).expect("structure");
+    assert!(!lower::lds_order(&p, &st).looped.is_empty(), "the loop's atomic is found");
+    let with = |on| {
+        lower::TEST_LDS_LOOP_ATOMICS.set(Some(on));
+        let shader = lowered(&native, &p, &HashSet::new()).expect("lower");
+        lower::TEST_LDS_LOOP_ATOMICS.set(None);
+        shader
+    };
+    let (off, on) = (with(false), with(true));
+    assert_ne!(off.dxil, on.dxil);
+    assert_eq!(off.dxil, lowered(&native, &p, &HashSet::new()).unwrap().dxil, "unset is the same as off");
+}

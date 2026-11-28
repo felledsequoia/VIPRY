@@ -42,6 +42,9 @@ pub(super) use alike::readfirstlane_sources_alike;
 mod partial;
 mod lds_bounds;
 mod lds_first;
+mod lds_loop;
+#[cfg(test)]
+pub(super) use lds_loop::TEST_LDS_LOOP_ATOMICS;
 #[cfg(test)]
 pub(super) use lds_first::TEST_LDS_FIRST_INIT;
 #[cfg(test)]
@@ -397,6 +400,8 @@ struct Lower<'a> {
     meeting: Option<V>,
     /// With `pairs`: the LDS accesses that need no meeting ([`LdsOrder`]).
     lds_unordered: HashSet<(usize, usize)>,
+    /// LDS atomics in loops that get no meeting ([`LdsOrder::looped`]).
+    lds_looped: HashSet<(usize, usize)>,
     /// With `pairs`: the console waves of the group, and the first of this console wave's
     /// exchange dwords ([`Self::exchange_dword`], made in the entry block).
     pair_waves: u32,
@@ -993,6 +998,8 @@ pub(super) struct LdsOrder {
     /// Of `unordered`, the reads near an LDS atomic: the two halves of a console wave may see
     /// different values there ([`alike::lane_uniform`] does not take them as alike).
     pub(super) unstable: HashSet<(usize, usize)>,
+    /// LDS atomics in loops that get no meeting of the host waves (see `lower/lds_loop.rs`).
+    pub(super) looped: HashSet<(usize, usize)>,
 }
 
 /// [`LdsOrder`] of `p`: the program cut at its `s_barrier`s into pieces joined by the edges
@@ -1075,6 +1082,10 @@ pub(super) fn lds_order(p: &crate::ir::Program, st: &Structured) -> LdsOrder {
             .collect();
         let writes = near.iter().any(|a| a.2 == Kind::Write);
         let atomics = near.iter().any(|a| a.2 == Kind::Atomic);
+        // (on a cycle, and nothing but atomics in it and in what leads to it)
+        if fwd[k] && (0..pieces).filter(|&x| x == k || bwd[x]).flat_map(|x| accesses[x].iter()).all(|a| a.2 == Kind::Atomic) {
+            out.looped.extend(accesses[k].iter().map(|a| (a.0, a.1)));
+        }
         for &(b, i, kind) in &accesses[k] {
             let ordered = match kind {
                 Kind::Read | Kind::Atomic => writes,
@@ -1704,7 +1715,7 @@ impl<'a> Lower<'a> {
         let mut pairs: Option<u32> = None;
         let mut pair_waves = 0;
         // (and only around the LDS accesses whose order counts)
-        let lds_order = if PAIR_MEETINGS.get() { lds_order(p, x.st) } else { LdsOrder::default() };
+        let lds_order = lds_loop::lds_order_for(p, x.st, PAIR_MEETINGS.get());
         if let StageIo::Cs(cs) = x.native.io {
             s.threads = Some(cs.threads);
             s.lds_dwords = cs.lds_bytes() / 4;
@@ -2035,6 +2046,7 @@ impl<'a> Lower<'a> {
             pairs,
             meeting: None,
             lds_unordered: lds_order.unordered.clone(),
+            lds_looped: lds_order.looped.clone(),
             pair_waves,
             pair_base: None,
             flat: None,
@@ -6007,7 +6019,7 @@ impl<'a> Lower<'a> {
                 true
             };
             if need_barrier {
-                self.meet();
+                self.lds_meet_or_fence(b, i);
             }
             self.lds_synced = (self.cur, if is_read { 2 } else { 0 });
         }
