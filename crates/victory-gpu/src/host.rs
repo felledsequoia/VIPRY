@@ -3483,6 +3483,22 @@ pub(crate) fn settle_for_fence() {
     settle_now(WHY_FENCE);
 }
 
+pub(crate) fn wait_for_slots(take: impl FnMut() -> Option<u32>) -> Option<u32> {
+    dynamic_wait::wait_for_slots(
+        relay(),
+        || {
+            let line = line();
+            if line.line.is_empty() && !line.settling {
+                return false;
+            }
+            drop(LINE_LANDED.wait_timeout(line, dynamic_wait::WAIT_STEP).unwrap_or_else(|e| e.into_inner()));
+            true
+        },
+        settle_for_fence,
+        take,
+    )
+}
+
 /// Resets the host lists of settled flights and keeps them for reuse, as
 /// a queue does for the lists it ran (`crate::list::recycle`).
 fn land() {
@@ -3940,6 +3956,7 @@ fn late_line(frames: f64) {
         );
     }
     card_steps::log(frames);
+    dynamic_wait::log(frames, relay());
     crate::port::log(frames);
     #[cfg(feature = "diagnostics")]
     crate::cb_ring::log(frames);
@@ -3970,6 +3987,7 @@ fn late_line(frames: f64) {
 pub(crate) mod aside;
 pub(crate) mod awake;
 mod card_steps;
+mod dynamic_wait;
 mod card_time;
 pub(crate) mod copy_split;
 mod relay_lag;
