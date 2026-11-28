@@ -344,11 +344,15 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
             tally(10, u64::from(failed));
             tally(11, started.elapsed().as_nanos() as u64);
         }
-        if failed {
-            return None;
-        }
-        ask_noreset::reset_found(&found[..count]);
-        let found = found[..count].to_vec();
+        // (`VICTORY_VIEW_WATCH`: one asking is within one view; a range
+        // over several is asked view by view.)
+        let found = if failed {
+            view_watch::by_views(first, last)?
+        } else {
+            ask_noreset::reset_found(&found[..count]);
+            found[..count].to_vec()
+        };
+        let count = found.len();
         #[cfg(feature = "diagnostics")]
         {
             tally(12, count as u64);

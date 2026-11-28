@@ -107,8 +107,10 @@ fn probe() -> bool {
 
 /// Since the last [`line`]: askings of other views, the pages they found
 /// written, the askings that failed (their pages counted written), views
-/// mapped anew and pages counted written for them.
-static COUNTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// mapped anew and pages counted written for them, the nanoseconds the
+/// askings of other views took, ranges asked view by view ([`by_views`]),
+/// and the askings of those.
+static COUNTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 /// After an asking of pages `[first, last)` found `pages`: asks the other
 /// views of those pages and adds what they found, at both addresses.
@@ -128,6 +130,7 @@ pub(super) fn aliases(first: usize, last: usize, pages: &mut Vec<(usize, u16)>) 
     }
     pairs.sort_unstable();
     pairs.dedup();
+    let began = std::time::Instant::now();
     let before = pages.len();
     let mut i = 0;
     while i < pairs.len() {
@@ -138,6 +141,12 @@ pub(super) fn aliases(first: usize, last: usize, pages: &mut Vec<(usize, u16)>) 
         ask_alias(&pairs[i..k], pages);
         i = k;
     }
+    // (Counted with the other askings' time too: the A/B weighs faults
+    // against askings.)
+    let us = began.elapsed().as_micros() as u64;
+    COUNTS[5].fetch_add(us * 1000, Relaxed);
+    #[cfg(feature = "diagnostics")]
+    crate::copystat::add(crate::copystat::C::WatchUs, us);
     if pages.len() != before {
         pages.sort_unstable_by_key(|p| p.0);
         let mut merged: Vec<(usize, u16)> = Vec::with_capacity(pages.len());
@@ -149,6 +158,64 @@ pub(super) fn aliases(first: usize, last: usize, pages: &mut Vec<(usize, u16)>) 
         }
         *pages = merged;
     }
+}
+
+/// An asking of pages `[first, last)` failed: Wine answers within one view
+/// only, and a range may lie over several views (and memory between them).
+/// Asks each piece by itself; the addresses found written, reset, or `None`
+/// if any piece is not write-watched (the guards take the range, as before).
+pub(super) fn by_views(first: usize, last: usize) -> Option<Vec<usize>> {
+    use windows_sys::Win32::System::Memory::GetWriteWatch;
+    if !on() {
+        return None;
+    }
+    let (start, end) = (first * PAGE, last * PAGE);
+    let views = crate::inplace::view_pieces(start, end - start);
+    if views.is_empty() {
+        return None;
+    }
+    // The views, and what lies between them, in order.
+    let mut pieces = Vec::with_capacity(views.len() * 2 + 1);
+    let mut at = start;
+    for (from, len) in views {
+        if from > at {
+            pieces.push((at, from - at));
+        }
+        pieces.push((from, len));
+        at = from + len;
+    }
+    if at < end {
+        pieces.push((at, end - at));
+    }
+    if pieces.len() < 2 {
+        return None;
+    }
+    let mut written = Vec::new();
+    let mut found = vec![0usize; (end - start) / KERNEL_PAGE];
+    for (from, len) in pieces {
+        let (mut count, mut granularity) = (len / KERNEL_PAGE, 0u32);
+        COUNTS[7].fetch_add(1, Relaxed);
+        // SAFETY: the answer buffer holds `count` entries.
+        let failed = unsafe {
+            GetWriteWatch(super::ask_noreset::flags(), from as *const _, len, found.as_mut_ptr().cast(), &mut count, &mut granularity)
+        } != 0;
+        if failed {
+            // What the pieces before found is reset: counted written, so the
+            // guards' answer for the range misses none of it.
+            if !written.is_empty() {
+                let mut j = super::journal_mut();
+                let now = super::next_asking();
+                for &at in &written {
+                    j.note(at / PAGE, WHOLE, now);
+                }
+            }
+            return None;
+        }
+        super::ask_noreset::reset_found(&found[..count]);
+        written.extend_from_slice(&found[..count]);
+    }
+    COUNTS[6].fetch_add(1, Relaxed);
+    Some(written)
 }
 
 /// One asking of the alias pages of `run` (in step with their pages here).
@@ -215,12 +282,15 @@ pub(crate) fn line(frames: f64) {
     let c = COUNTS.each_ref().map(|c| c.swap(0, Relaxed));
     let f = frames.max(1.0);
     tracing::info!(
-        "views under write watch, per frame: {:.0} askings of other views ({:.0} pages found written, {:.1} failed and counted written); {:.1} views mapped anew or written by DirectStorage ({:.0} pages counted written)",
+        "views under write watch, per frame: {:.0} askings of other views ({:.0} pages found written, {:.1} failed and counted written); {:.1} views mapped anew or written by DirectStorage ({:.0} pages counted written); the askings of other views {:.2} ms; {:.0} ranges over several views asked view by view in {:.0} askings",
         c[0] as f64 / f,
         c[1] as f64 / f,
         c[2] as f64 / f,
         c[3] as f64 / f,
         c[4] as f64 / f,
+        c[5] as f64 / 1e6 / f,
+        c[6] as f64 / f,
+        c[7] as f64 / f,
     );
 }
 
@@ -274,6 +344,68 @@ mod tests {
             for at in [one, two] {
                 crate::inplace::views_gone(at, LEN);
                 UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: at as *mut _ });
+            }
+            CloseHandle(section);
+        }
+    }
+
+    /// A range over two views side by side (placeholders, as the runtime
+    /// maps the title's) is asked view by view, not refused.
+    #[test]
+    fn asks_over_two_views() {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
+            MEM_RESERVE_PLACEHOLDER, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile3, PAGE_NOACCESS, PAGE_READWRITE,
+            SEC_COMMIT, UnmapViewOfFile, VirtualAlloc2, VirtualFree,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        if !on() {
+            eprintln!("VICTORY_VIEW_WATCH off or not supported by this Wine: skipped");
+            return;
+        }
+        // SAFETY: a placeholder, a section and two views of our own, all
+        // given back here.
+        unsafe {
+            let base = VirtualAlloc2(
+                GetCurrentProcess(),
+                std::ptr::null(),
+                2 * PAGE,
+                MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                PAGE_NOACCESS,
+                std::ptr::null_mut(),
+                0,
+            ) as usize;
+            assert_ne!(base, 0);
+            assert_ne!(VirtualFree(base as *mut _, PAGE, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER), 0);
+            let section = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE | SEC_COMMIT, 0, (2 * PAGE) as u32, std::ptr::null());
+            assert!(!section.is_null());
+            for k in 0..2 {
+                let at = MapViewOfFile3(
+                    section,
+                    GetCurrentProcess(),
+                    (base + k * PAGE) as *const _,
+                    (k * PAGE) as u64,
+                    PAGE,
+                    MEM_REPLACE_PLACEHOLDER | MEM_WRITE_WATCH,
+                    PAGE_READWRITE,
+                    std::ptr::null_mut(),
+                    0,
+                )
+                .Value as usize;
+                assert_eq!(at, base + k * PAGE);
+                crate::inplace::title_memory_view(at, PAGE, section as usize, (k * PAGE) as u64);
+            }
+            let a = base / PAGE;
+            let _ = super::super::kernel_written(a, a + 2);
+            ((base + PAGE + KERNEL_PAGE) as *mut u8).write_volatile(1);
+            ((base + 2 * KERNEL_PAGE) as *mut u8).write_volatile(1);
+            let pages = super::super::kernel_written(a, a + 2).expect("asked view by view");
+            assert_eq!(pages, vec![(a, 1 << 2), (a + 1, 1 << 1)]);
+            assert_eq!(super::super::kernel_written(a, a + 2), Some(Vec::new()));
+            for k in 0..2 {
+                crate::inplace::views_gone(base + k * PAGE, PAGE);
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: (base + k * PAGE) as *mut _ });
             }
             CloseHandle(section);
         }
