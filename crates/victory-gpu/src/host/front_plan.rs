@@ -17,6 +17,32 @@ use super::*;
 /// list's part beside the submitting thread.
 pub(super) const WIDE_STEPS: usize = 4096;
 
+/// Lowered step threshold when `VICTORY_FRONT_PLAN_LOW=1`.
+const LOW_WIDE_STEPS: usize = 512;
+
+/// Default refresh count below which `Batch::refresh_front` / `flush_all` /
+/// `refresh_written` stay on the submitting thread.
+const FEW_REFRESHES: usize = 256;
+
+/// Lowered refresh threshold when `VICTORY_FRONT_PLAN_LOW=1`.
+const LOW_FEW_REFRESHES: usize = 32;
+
+/// Whether `VICTORY_FRONT_PLAN_LOW=1` is active: lowers `WIDE_STEPS` and the
+/// 256-refresh threshold so smaller flushes parallelize.
+pub(super) fn low() -> bool {
+    crate::asked_for!("VICTORY_FRONT_PLAN_LOW")
+}
+
+/// Step threshold for parallel `front_plan::spans`.
+pub(super) fn wide_steps() -> usize {
+    if low() { LOW_WIDE_STEPS } else { WIDE_STEPS }
+}
+
+/// Refresh count threshold for parallelizing flush polling and copies.
+pub(super) fn few_refreshes() -> usize {
+    if low() { LOW_FEW_REFRESHES } else { FEW_REFRESHES }
+}
+
 /// The steps of the lists, all together.
 pub(super) fn steps(runs: &[&HostList]) -> usize {
     runs.iter().map(|list| list.deferred().copies.len()).sum()

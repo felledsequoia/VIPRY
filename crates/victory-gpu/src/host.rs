@@ -9174,7 +9174,9 @@ impl Batch {
             self.touches.clear();
             // Renderer port #6: each list's part made on the threads beside, and
             // joined in order (`front_plan`).
-            let wide = crate::watch::port_guard_plan() && runs.len() >= 2 && front_plan::steps(runs) >= front_plan::WIDE_STEPS;
+            let wide = (crate::watch::port_guard_plan() || front_plan::low())
+                && runs.len() >= 2
+                && front_plan::steps(runs) >= front_plan::wide_steps();
             // A set already taken in the same part adds nothing new to the
             // spans; a new part takes it again, because what a part refreshes
             // of a copy given to shaders in an earlier part widens its span.
@@ -9226,10 +9228,10 @@ impl Batch {
         let before = [0, 2].map(|i| PREPARING[i].load(Ordering::Relaxed));
         // Those known to copy nothing are said so here, unless they are very
         // many: then beside the others.
-        const FEW: usize = 256;
+        let few = front_plan::few_refreshes();
         let mut spans = spans;
         // (Renderer port #6: on the threads beside, whatever their number.)
-        let many = spans.len() > FEW || crate::watch::port_guard_plan() && spans.len() + due.len() >= 4;
+        let many = spans.len() > few || crate::watch::port_guard_plan() && spans.len() + due.len() >= 4;
         if !many {
             let _known = crate::timeline::span("refreshes in front: those known to copy nothing");
             let all = spans.len();
@@ -9318,7 +9320,7 @@ impl Batch {
         }
         let started = std::time::Instant::now();
         let before = PREPARING[0].load(Ordering::Relaxed);
-        let small = due.len() <= 256;
+        let small = due.len() <= front_plan::few_refreshes();
         lean::spread(due.len(), small, move |i| {
             let (shadow, from, to) = &due[i];
             if !lean::polled(lean::Poll::Ahead, shadow, *from, *to - *from) {
@@ -9396,11 +9398,11 @@ impl Batch {
         // from what the submission's asking found, before anything is asked
         // and any thread woken. (Thousands of them, the heap's buffer views
         // once a frame: on the threads, below.)
-        const FEW: usize = 256;
+        let few = front_plan::few_refreshes();
         let light = crate::watch::light();
         // Renderer port #6: looked at on the threads beside, below.
         let beside = light && crate::watch::port_guard_plan() && wide_refresh() && self.refreshes.len() >= 4;
-        if light && self.refreshes.len() <= FEW && !beside {
+        if light && self.refreshes.len() <= few && !beside {
             let started = std::time::Instant::now();
             let all = self.refreshes.len();
             self.refreshes.retain(|(shadow, from, to)| !lean::polled(lean::Poll::Barrier, shadow, *from, *to - *from));
