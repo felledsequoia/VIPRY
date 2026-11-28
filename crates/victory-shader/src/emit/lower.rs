@@ -349,6 +349,8 @@ struct Lower<'a> {
     fence_only: HashSet<usize>,
     /// A group barrier before every LDS access (a console wave run as two host waves).
     split_lds: bool,
+    /// With `VICTORY_SPLIT_LDS_COALESCE=1`: (block, state: 0 unsynced, 1 synced by barrier, 2 synced after ds_read).
+    lds_synced: (usize, u8),
     /// With `split_lds`, LDS accesses in lane branches: per IR block whether every lane runs
     /// it, and whether the host waves meet at its start and before its exit ([`lds_meetings`]).
     lds_meet: Option<(Vec<bool>, Vec<(bool, bool)>)>,
@@ -1375,13 +1377,25 @@ thread_local! {
     pub(super) static TEST_RDNA: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
+/// Whether `split_lds` coalesces consecutive `ds_read*` barriers and skips a
+/// redundant barrier right after a threadgroup-synced `s_barrier`
+/// (`VICTORY_SPLIT_LDS_COALESCE=1`, off by default).
+fn split_lds_coalesce() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SPLIT_LDS_COALESCE").is_some_and(|v| v == "1"))
+}
+
 /// The bits of [`super::rdna`] that count on this host.
 pub(super) fn host_rdna() -> u32 {
     #[cfg(test)]
     if let Some(bits) = TEST_RDNA.get() {
         return bits;
     }
-    if HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed) { super::rdna_float() } else { 0 }
+    if HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed) {
+        super::rdna_float()
+    } else {
+        super::nv_float()
+    }
 }
 
 /// The refusal of a first half of an interpolation whose result is read
@@ -1980,6 +1994,7 @@ impl<'a> Lower<'a> {
             src0: None,
             console_lanes,
             split_lds,
+            lds_synced: (usize::MAX, 0),
             lds_meet,
             local: exchange.is_some() && LOCAL_WAVES.get(),
             local_ok: false,
@@ -5973,7 +5988,17 @@ impl<'a> Lower<'a> {
         {
             // the two host waves of a console wave meet before each LDS access: what the other
             // half wrote is visible, and what it still reads is not overwritten
-            self.meet();
+            let state = if self.lds_synced.0 == self.cur { self.lds_synced.1 } else { 0 };
+            let is_read = name.starts_with("ds_read");
+            let need_barrier = if split_lds_coalesce() {
+                if is_read { state == 0 } else { state != 1 }
+            } else {
+                true
+            };
+            if need_barrier {
+                self.meet();
+            }
+            self.lds_synced = (self.cur, if is_read { 2 } else { 0 });
         }
         // The structure builder's threads take turns through atomics (a tree
         // built from its leaves up): what one wrote before its atomic is
@@ -6008,6 +6033,9 @@ impl<'a> Lower<'a> {
                 let void = self.s.t.void;
                 self.s
                     .op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+                if waits {
+                    self.lds_synced = (self.cur, 1);
+                }
                 Ok(())
             }
             Fields::Sopp { .. } => Ok(()),

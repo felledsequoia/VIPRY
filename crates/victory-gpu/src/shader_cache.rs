@@ -131,6 +131,8 @@ fn build() -> [u8; 32] {
             // The cheaper host forms of console float math change the code.
             "VICTORY_LEAN_MATH",
             "VICTORY_RT_MISS",
+            "VICTORY_NV_FLOAT",
+            "VICTORY_SPLIT_LDS_COALESCE",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
