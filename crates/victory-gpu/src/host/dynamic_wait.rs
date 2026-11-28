@@ -107,14 +107,14 @@ mod tests {
 
     #[test]
     fn falls_back_to_settle_when_off() {
-        let mut settled = false;
+        let settled = std::cell::Cell::new(false);
         let got = wait_for_slots(
             false,
             || false,
-            || settled = true,
-            || settled.then_some(42),
+            || settled.set(true),
+            || settled.get().then_some(42),
         );
-        assert!(settled);
+        assert!(settled.get());
         assert_eq!(got, Some(42));
     }
 }
