@@ -3355,6 +3355,7 @@ impl State {
                     crate::heap_worker::Look::Here => timed(0, || crate::texture::fingerprint(at, len)),
                 };
                 if looked == print {
+                    crate::texture::slot_delta::on_unchanged(index);
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
                     outcome(slot_outcome::UNCHANGED);
                     tells.tell(index, write, match RECHECK_FRAMES.get(usize::from(looks) + 1) {
@@ -3366,6 +3367,7 @@ impl State {
                 if recheck_soon() {
                     again_in = 1;
                 }
+                again_in = crate::texture::slot_delta::on_changed(index, frame, again_in);
                 let n = HEAP_TEXTURES_RECHECKED[1].fetch_add(1, Ordering::Relaxed);
                 if n < 200 || n.is_multiple_of(1000) {
                     // Whether its pages are the title's at other addresses

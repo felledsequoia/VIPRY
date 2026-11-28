@@ -17,6 +17,7 @@
 
 pub(crate) mod ahead;
 mod delta;
+pub(crate) mod slot_delta;
 pub(crate) mod stage_why;
 pub(crate) mod upload_thread;
 
