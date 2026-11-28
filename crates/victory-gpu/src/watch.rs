@@ -44,6 +44,10 @@ mod port_guard;
 mod shared_looks;
 // `VICTORY_FREE_LOOKS`.
 mod free_looks;
+// `VICTORY_VIEW_WATCH`.
+mod view_watch;
+pub use view_watch::view_watch_flag;
+pub(crate) use view_watch::line as view_watch_line;
 // Our changes of protection, counted.
 mod protect_count;
 pub(crate) use protect_count::line as protect_line;
@@ -337,6 +341,7 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
             return None;
         }
         ask_noreset::reset_found(&found[..count]);
+        let found = found[..count].to_vec();
         #[cfg(feature = "diagnostics")]
         {
             tally(12, count as u64);
@@ -347,15 +352,21 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
             tally(0, 1);
             tally(1, ((last - first) * (PAGE >> 10)) as u64);
         }
+        Some(found)
+    })
+    .map(|found| {
         let mut pages: Vec<(usize, u16)> = Vec::new();
-        for &at in &found[..count] {
+        for &at in &found {
             let (page, part) = (at / PAGE, 1u16 << (at % PAGE / KERNEL_PAGE));
             match pages.last_mut() {
                 Some((last, parts)) if *last == page => *parts |= part,
                 _ => pages.push((page, part)),
             }
         }
-        Some(pages)
+        // (`VICTORY_VIEW_WATCH`: and what the other views of its pages found,
+        // asked outside the borrow of `FOUND`.)
+        view_watch::aliases(first, last, &mut pages);
+        pages
     })
 }
 
@@ -3032,6 +3043,9 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
             return;
         }
     }
+    if mode & 1 != 0 {
+        view_watch::noted(at, end);
+    }
     {
         let g = guards();
         let guarded = g.protected.range(at / BLOCK..end.div_ceil(BLOCK)).count() as u64;
@@ -3319,6 +3333,7 @@ pub fn title_memory_remapped(at: usize, len: usize) {
     #[cfg(feature = "diagnostics")]
     crate::unmapped_look::remapped(at, len);
     crate::unmapped_retry::remapped(at, len);
+    view_watch::noted(at, at.saturating_add(len));
     open(&mut title_memory_changed(at, len), at, at.saturating_add(len));
 }
 
@@ -3556,6 +3571,7 @@ pub fn title_memory_made_real(at: usize, len: usize) {
     if len == 0 {
         return;
     }
+    view_watch::noted(at, at.saturating_add(len));
     let mut g = guards();
     open(&mut g, at, at.saturating_add(len));
 }

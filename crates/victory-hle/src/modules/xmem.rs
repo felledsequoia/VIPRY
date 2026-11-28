@@ -1998,7 +1998,8 @@ fn show_as(base: usize, len: usize, slice: &Slice, own: bool, quiet: bool) -> bo
                 base as *const c_void,
                 (slice.index * PAGE) as u64,
                 len,
-                MEM_REPLACE_PLACEHOLDER,
+                // (`VICTORY_VIEW_WATCH`: with write watch, no guards.)
+                MEM_REPLACE_PLACEHOLDER | victory_gpu::view_watch_flag(),
                 PAGE_READWRITE,
                 std::ptr::null_mut(),
                 0,
