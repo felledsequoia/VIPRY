@@ -493,8 +493,8 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         return None;
     }
     let p = if super::library::warm_enabled() {
-        let usage = p.usage.get_or_init(|| super::library::usage(p));
-        usage.calls.fetch_add(1, Ordering::Relaxed);
+        let usage = p.usage.get_or_init(|| super::library::binding(p));
+        usage.uses.fetch_add(1, Ordering::Relaxed);
         usage.shared.as_ref().unwrap_or(p)
     } else {
         p
@@ -542,7 +542,7 @@ pub(crate) fn now(p: &Arc<Pending>) -> bool {
         return false;
     }
     let p = if super::library::warm_enabled() {
-        let usage = p.usage.get_or_init(|| super::library::usage(p));
+        let usage = p.usage.get_or_init(|| super::library::binding(p));
         usage.shared.as_ref().unwrap_or(p)
     } else {
         p
@@ -563,12 +563,12 @@ pub(crate) fn early(mut p: Arc<Pending>) -> Arc<Pending> {
     }
     if !p.shaders.is_empty() && (p.scene_input || super::library::wanted_early(&p.key)) {
         if super::library::warm_enabled() {
-            p = super::library::shared(p);
+            p = super::library::canonical(p);
         }
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         start(&p, if p.scene_input { REQUESTED } else { EARLY });
     } else if super::library::warm_enabled()
-        && let Some(shared) = super::library::replayed(&p)
+        && let Some(shared) = super::library::from_recipe(&p)
     {
         return shared;
     }
