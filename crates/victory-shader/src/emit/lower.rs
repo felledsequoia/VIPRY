@@ -33,7 +33,7 @@ mod cbv_raw;
 type Why = &'static str;
 
 mod alike;
-pub(super) mod ticket;
+pub(super) mod tickets;
 pub(super) mod zero_mask;
 mod nan_scrub;
 use nan_scrub::nan_scrub;
@@ -1724,6 +1724,8 @@ impl<'a> Lower<'a> {
         let mut exchange: Option<(u32, bool, Vec<bool>)> = None;
         // a console wave64 program in host waves of 32: the LDS dword of `wave_base`'s counter
         let mut halves: Option<u32> = None;
+        // console lanes in a group of several host waves: `wave_base`'s counter
+        let mut ticket: Option<u32> = None;
         // its host waves meet per console wave (`with_pair_meetings`): the first counter's dword
         let mut pairs: Option<u32> = None;
         let mut pair_waves = 0;
@@ -1873,7 +1875,7 @@ impl<'a> Lower<'a> {
                     pair_waves = group / 64;
                     s.lds_dwords += 9 * pair_waves;
                 }
-            } else if console_lanes && group > wave && ticket::on() {
+            } else if console_lanes && group > wave && tickets::on() {
                 // The flat id rounded down is not a host wave's base on every host.
                 ticket = Some(s.lds_dwords);
                 s.lds_dwords += 1;
@@ -4570,9 +4572,9 @@ impl<'a> Lower<'a> {
     }
 
     /// The first console thread of this host wave, taken from an LDS counter
-    /// (`ticket.rs`), branch-free in the entry block, which every thread runs.
+    /// (`tickets.rs`), branch-free in the entry block, which every thread runs.
     fn wave_base(&mut self) -> Option<V> {
-        ticket::wave_base(self)
+        tickets::wave_base(self)
     }
 
     /// The console thread index of this thread in the group: `wave_base` plus this thread's
@@ -4581,7 +4583,7 @@ impl<'a> Lower<'a> {
     fn console_thread(&mut self) -> V {
         let (e, i32t) = (self.s.entry, self.s.t.i32);
         if let Some(base) = self.wave_base() {
-            return ticket::add_thread(self, base);
+            return tickets::add_thread(self, base);
         }
         let lane = self.s.op(e, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
         let flat = self.s.op(e, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);

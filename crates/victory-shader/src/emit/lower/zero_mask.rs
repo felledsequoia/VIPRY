@@ -6,8 +6,8 @@
 //! `VICTORY_WAVE_ZERO_MASK=0` keeps the old refusal.
 
 #[cfg(test)]
-pub(super) thread_local! {
-    pub(super) static TEST_ZERO_MASK: std::cell::Cell<Option<bool>> =
+thread_local! {
+    pub(crate) static TEST_ZERO_MASK: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
 }
 

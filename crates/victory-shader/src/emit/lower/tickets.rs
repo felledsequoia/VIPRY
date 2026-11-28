@@ -10,8 +10,8 @@
 use super::*;
 
 #[cfg(test)]
-pub(super) thread_local! {
-    pub(super) static TEST_TICKET: std::cell::Cell<Option<bool>> =
+thread_local! {
+    pub(crate) static TEST_TICKET: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
 }
 
