@@ -71,6 +71,9 @@ use super::lds_exact;
 #[cfg(test)]
 pub(super) use lds_bounds::TEST_LDS_BOUNDS;
 mod code_table;
+mod legacy_mad;
+#[cfg(test)]
+pub(super) use legacy_mad::TEST_LEGACY_MAD;
 pub use code_table::code_table_tail;
 mod sample_mask;
 
@@ -9140,6 +9143,7 @@ impl<'a> Lower<'a> {
                 let lean_mac = lean_math() & 32 != 0 && (name == "v_mac_f32" || lean_math() & 8 != 0);
                 let r = match name {
                     "v_fmac_f32" => self.fmad(a, bb, acc),
+                    "v_mac_legacy_f32" if legacy_mad::legacy_mad_on() => self.legacy_mad(a, bb, acc),
                     _ if lean_mac => self.fmad(a, bb, acc),
                     "v_mac_f32" => {
                         let m = self.s.m.bin(c, Bin::Mul, a, bb);
@@ -9154,6 +9158,10 @@ impl<'a> Lower<'a> {
             }
             "v_mad_f32" | "v_madak_f32" | "v_madmk_f32" | "v_mad_legacy_f32" => {
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
+                if name == "v_mad_legacy_f32" && legacy_mad::legacy_mad_on() {
+                    let r = self.legacy_mad(a, bb, cc);
+                    return float(self, r);
+                }
                 if lean_math() & 32 != 0 && (name != "v_mad_legacy_f32" || lean_math() & 8 != 0) {
                     let r = self.fmad(a, bb, cc);
                     return float(self, r);

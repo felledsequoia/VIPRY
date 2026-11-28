@@ -134,6 +134,8 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_BOUNDS",
             // The cheaper host forms of console float math change the code.
             "VICTORY_LEAN_MATH",
+            // So does the legacy multiply-add as RDNA 2 runs it.
+            "VICTORY_LEGACY_MAD",
             "VICTORY_RT_MISS",
             "VICTORY_RT_ON",
             "VICTORY_WATER_TILE_SLOTS",
