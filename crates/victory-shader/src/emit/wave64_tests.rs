@@ -1369,3 +1369,6 @@ fn a_first_lane_read_of_a_wave_alike_sum_under_a_wave_alike_loop() {
 
 #[path = "paired_tests.rs"]
 mod paired;
+
+#[path = "lds_tests.rs"]
+mod lds;
