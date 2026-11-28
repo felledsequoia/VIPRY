@@ -2352,7 +2352,7 @@ struct CardPlan {
     /// With [`upcheck`]: the look at what it sent up.
     looks: Option<upcheck::Looks>,
     /// With [`send`]: the memory its sends come from.
-    sends: Option<send::Memory>,
+    sends: Vec<send::Memory>,
     /// With [`upq`]: the copy list and buffer what went up came through.
     up: Option<upq::Slot>,
 }
@@ -3982,6 +3982,7 @@ pub(crate) mod rec;
 mod release;
 mod scratch_any;
 mod send;
+mod send_part;
 mod upq;
 mod send_thread;
 pub(crate) mod sets;
@@ -4631,8 +4632,10 @@ impl Host {
                         // With `upq`: the submission's own memory (the PC's)
                         // comes whole into a buffer of ours in the card's on
                         // the copy queue; the sends come from there.
-                        if looks.is_none() && upq::on() {
-                            let (memory, used) = own.source();
+                        if looks.is_none()
+                            && upq::on()
+                            && let Some((memory, used)) = own.source()
+                        {
                             up = upq::send(self, &self.queue, &[(memory, 0, memory, used)], |_, _, _| {});
                         }
                         let from = up.as_ref().and_then(upq::Slot::bounce);
@@ -4748,7 +4751,7 @@ impl Host {
             lists: used,
             sent_as,
             looks,
-            sends: own.map(send::Own::memory),
+            sends: own.map(send::Own::memories).unwrap_or_default(),
             up,
         };
         // Each byte once, as the copy-back joins the declared ranges. The
@@ -4872,9 +4875,7 @@ impl Host {
         if let Some(looks) = plan.looks {
             looks.read();
         }
-        if let Some(memory) = plan.sends {
-            send::give_back(memory);
-        }
+        plan.sends.into_iter().for_each(send::give_back);
         if let Some(slot) = plan.up {
             upq::give_back(slot);
         }
