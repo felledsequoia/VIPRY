@@ -356,15 +356,17 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
             ASK_ONCE[2].fetch_add(1, Ordering::Relaxed);
             ASK_ONCE[3].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
+        // (`VICTORY_VIEW_WATCH`: one asking is within one view; a range
+        // over several is asked view by view. Refused counts only what that
+        // could not answer either.)
+        let rescued = if failed { view_watch::by_views(first, last) } else { None };
         #[cfg(feature = "diagnostics")]
         {
-            tally(10, u64::from(failed));
+            tally(10, u64::from(failed && rescued.is_none()));
             tally(11, started.elapsed().as_nanos() as u64);
         }
-        // (`VICTORY_VIEW_WATCH`: one asking is within one view; a range
-        // over several is asked view by view.)
         let found = if failed {
-            view_watch::by_views(first, last)?
+            rescued?
         } else {
             ask_noreset::reset_found(&found[..count]);
             found[..count].to_vec()
@@ -643,6 +645,7 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     IN_ASK_ONCE.with(|f| f.set(true));
     let began = std::time::Instant::now();
     ask_once_end();
+    view_watch::new_round();
     if by_reservation() && !NO_REGION_INFO.load(std::sync::atomic::Ordering::Relaxed) {
         ask_by_reservation(ranges);
         return;
