@@ -140,6 +140,13 @@ impl Back {
     }
 }
 
+impl Drop for Back {
+    /// Its buffer may be kept for the next copy ([`crate::texback_spare`]).
+    fn drop(&mut self) {
+        crate::texback_spare::give_back(&self.buffer);
+    }
+}
+
 /// Records a host copy from a texture already in COPY_SOURCE.
 pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option<Back> {
     if !target.ticket.valid.load(Ordering::Acquire) {
@@ -177,7 +184,10 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
             .checked_mul(u64::from(format.Depth))?;
         total = total.max(footprint.Offset.checked_add(pitched)?);
     }
-    let buffer = host.read_back_buffer(total)?;
+    let buffer = match crate::texback_spare::take(total) {
+        Some(spare) => spare,
+        None => host.read_back_buffer(total)?,
+    };
     for (i, footprint) in footprints.iter().enumerate() {
         let to = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.

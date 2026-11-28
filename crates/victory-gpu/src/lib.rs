@@ -147,6 +147,8 @@ mod upload;
 mod watch;
 #[cfg(windows)]
 mod texback;
+#[cfg(windows)]
+mod texback_spare;
 
 #[cfg(windows)]
 pub use host::on_failure;
