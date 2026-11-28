@@ -457,7 +457,11 @@ fn sweep() {
     if crate::residency::pressured() {
         trim_spare_chunks();
     }
-    crate::pool::room(host().and_then(|h| h.video_memory()));
+    let vram = host().and_then(|h| h.video_memory());
+    if vram.is_some_and(|[budget, used, ..]| used >= budget / 100 * 90) {
+        crate::shadow::window_card_spare::clear();
+    }
+    crate::pool::room(vram);
     crate::pipeline::trim_library();
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();

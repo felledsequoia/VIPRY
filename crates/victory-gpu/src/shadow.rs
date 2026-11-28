@@ -39,6 +39,7 @@ mod wide_threads;
 mod take_batch;
 mod shared_lookups;
 mod window_reuse;
+pub(crate) mod window_card_spare;
 pub(crate) mod under_fused;
 use under_fused::{Compared, UNDER_NS, under_fused, under_ns};
 
@@ -705,8 +706,10 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
         WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
         return None;
     }
-    let buffer = host.uav_buffer(size);
-    if buffer.is_none() {
+    let buffer = window_card_spare::take(size).or_else(|| host.uav_buffer(size));
+    if let Some(buffer) = &buffer {
+        window_card_spare::made(buffer);
+    } else {
         WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
     }
     buffer
@@ -3154,7 +3157,7 @@ impl Drop for Shadow {
                 small_bar::released(self.width());
             }
         }
-        if let Some(card) = &mut self.card {
+        if let Some(card) = self.card.take() {
             if window {
                 WINDOW_CARD_BYTES.fetch_sub(card.size, Ordering::Relaxed);
             } else {
@@ -3162,6 +3165,16 @@ impl Drop for Shadow {
             }
             if card.before.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
                 CARD_BYTES[1].fetch_sub(card_hash_bytes(card.size), Ordering::Relaxed);
+            }
+            if let Some(buffer) = card.cpu.buffer() {
+                window_card_spare::give(
+                    buffer,
+                    window,
+                    self.mapped,
+                    card.size,
+                    crate::host::references(buffer),
+                    host().and_then(|h| h.video_memory()),
+                );
             }
         }
     }
