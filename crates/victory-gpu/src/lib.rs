@@ -74,6 +74,7 @@ mod port;
 pub mod port_descriptors;
 #[cfg(windows)]
 mod port_cbv;
+mod cbv_shadow;
 #[cfg(windows)]
 mod land;
 #[cfg(windows)]

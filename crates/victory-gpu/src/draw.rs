@@ -4810,6 +4810,10 @@ impl State {
                         if crate::port_cbv::in_place_at(host, index, address, size) {
                             continue;
                         }
+                        // `VICTORY_CBV_SHADOW`: read in the host copy instead.
+                        if crate::cbv_shadow::read_in_copy(list, host, index, address, size) {
+                            continue;
+                        }
                         let Some((buffer, gpu, to)) = list.scratch_held(u64::from(size)) else {
                             host.make_null(index);
                             continue;

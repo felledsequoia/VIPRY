@@ -3939,6 +3939,7 @@ fn late_line(frames: f64) {
     #[cfg(feature = "diagnostics")]
     crate::cb_ring::log(frames);
     crate::port_cbv::log(frames);
+    crate::cbv_shadow::log(frames);
     crate::watch::port_guard_line(frames);
     crate::picked::log(frames);
     #[cfg(feature = "diagnostics")]
