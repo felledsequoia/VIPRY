@@ -3940,6 +3940,7 @@ fn late_line(frames: f64) {
     crate::cb_ring::log(frames);
     crate::port_cbv::log(frames);
     crate::cbv_shadow::log(frames);
+    prelude_pool::log();
     crate::watch::port_guard_line(frames);
     crate::picked::log(frames);
     #[cfg(feature = "diagnostics")]
@@ -3983,6 +3984,7 @@ mod release;
 mod scratch_any;
 mod send;
 mod send_part;
+mod prelude_pool;
 mod upq;
 mod send_thread;
 pub(crate) mod sets;
@@ -6195,6 +6197,8 @@ impl Host {
             // its fence value is not completed until the send thread has
             // signalled it, and every wait goes by completion.
             let fence = *submitted;
+            // SAFETY: our fence.
+            prelude_pool::sent(fence, unsafe { self.fence.GetCompletedValue() });
             let job = send_thread::Job::new(lists, cuts, fence, card.as_ref().map_or(0, |c| c.sent_as));
             #[cfg(feature = "diagnostics")]
             let job = job.timed(sending, stamp, two_queues::title_kind() == Some(two_queues::COMPUTE));
@@ -6313,6 +6317,10 @@ impl Host {
             let _ = (_i, started);
         }
         let _ = &firsts;
+        // (Each group was waited for: the pool's preludes of this submission
+        // are idle again.)
+        // SAFETY: our fence.
+        prelude_pool::sent(*submitted, unsafe { self.fence.GetCompletedValue() });
         FINISHED.store(this_submission, Ordering::Release);
         bury(this_submission);
         let gpu = prepared.elapsed();
@@ -7346,15 +7354,28 @@ impl HostList {
         if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() {
             return None;
         }
-        let Some((allocator, list)) = self
-            .prelude
-            .get_or_init(|| host().and_then(|h| h.make_prelude()))
-            .as_ref()
-        else {
+        // With `VICTORY_PRELUDE_POOL=1`: a prelude of the shared pool, given
+        // back when this submission has run.
+        let pooled = prelude_pool::on().then(|| {
+            // SAFETY: our fence.
+            let completed = host().map_or(0, |h| unsafe { h.fence.GetCompletedValue() });
+            prelude_pool::take(completed).unwrap_or_else(|| {
+                let Some(made) = host().and_then(|h| h.make_prelude()) else {
+                    fail(format_args!("no host list for a state prelude (VICTORY_PRELUDE_POOL=1)"));
+                };
+                prelude_pool::made();
+                made
+            })
+        });
+        let Some((allocator, list)) = (match &pooled {
+            Some((allocator, list)) => Some((allocator, list)),
+            None => self.prelude.get_or_init(|| host().and_then(|h| h.make_prelude())).as_ref().map(|(a, l)| (a, l)),
+        }) else {
             fail(format_args!("no host list for a state prelude"));
         };
-        // SAFETY: the prelude is not executing (every submission is waited
-        // for); the textures are live.
+        // SAFETY: the prelude is not executing (a pooled one's submission
+        // passed its fence; every submission is waited for); the textures
+        // are live.
         let recorded = unsafe {
             allocator.Reset().and_then(|()| {
                 list.Reset(allocator, None)?;
@@ -7379,7 +7400,11 @@ impl HostList {
         if let Err(e) = recorded {
             fail(format_args!("a host state prelude did not record ({e})"));
         }
-        list.cast().ok()
+        let out = list.cast().ok();
+        if let Some((allocator, list)) = pooled {
+            prelude_pool::put(allocator, list);
+        }
+        out
     }
 
     /// Notes what the command about to be recorded does, as a marker
