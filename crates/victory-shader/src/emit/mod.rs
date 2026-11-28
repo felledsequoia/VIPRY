@@ -548,7 +548,25 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
     let res = res?;
     let io = io::raise(&p, &native)?;
     let st = st?;
-    emit(&c, &native, &p, &st, &io, &res)
+    let result = emit(&c, &native, &p, &st, &io, &res);
+    // A refusal has no cache entry. With `VICTORY_WAVE_WHY`, name the
+    // instruction and group that need every lane: enough to tell a scalar
+    // mask read from a branch on its condition code without saving the code.
+    #[cfg(feature = "diagnostics")]
+    if std::env::var_os("VICTORY_WAVE_WHY").is_some()
+        && let Err(ShaderError::Unsupported { offset, what }) = &result
+        && lower::needs_every_lane(what)
+        && let crate::native::StageIo::Cs(cs) = &native.io
+        && let Some(inst) = p.blocks.iter().flat_map(|b| &b.insts).find(|i| i.machine.offset == *offset)
+    {
+        eprintln!(
+            "compute wave operation at {offset:#x}: {}, group {:?}, wave64={}, {what}",
+            inst.name(),
+            cs.threads,
+            native.wave64
+        );
+    }
+    result
 }
 
 /// Runs `f` as on a host whose widest wave has `lanes` lanes, on this
