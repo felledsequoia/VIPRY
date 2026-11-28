@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 pub mod census;
 pub mod opt;
-pub(super) mod paired;
+pub(super) mod pair_waves;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Ty(u32);
