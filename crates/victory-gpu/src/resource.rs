@@ -1719,7 +1719,9 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             None => host_texture(&r.desc.from_level(base), r.host.state, clear),
         };
         let Some(texture) = texture else {
-            r.host.refused.store(true, Relaxed);
+            if !crate::pool::waits() {
+                r.host.refused.store(true, Relaxed);
+            }
             return None;
         };
         let twin = twin_texture(&r.desc, &texture);
@@ -1826,11 +1828,48 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
         // world makes in its first frame ([`targets_room_kept`]) counts as
         // used.
         Some([budget, used, ..]) => {
-            used.saturating_sub(crate::pool::texture_room()) + crate::shadow::card_room_kept() + targets_room_kept()
-                < room_line(budget)
+            let free = crate::pool::texture_room();
+            let by_use = used.saturating_sub(free) + crate::shadow::card_room_kept() + targets_room_kept();
+            let weighed = if crate::pool::gate() && !block_room(Some([budget, used, 0, 0])) {
+                by_use.max(crate::pool::blocks_full(room_line(budget), free))
+            } else {
+                by_use
+            };
+            weighed < room_line(budget)
         }
         None => filled < WITHOUT_BUDGET,
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn block_room(memory: Option<[u64; 4]>) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some([budget, used, ..]) = memory else {
+        return true;
+    };
+    let filled = KINDS[1].load(Relaxed) + crate::tiles::given_total();
+    let room = filled < texture_floor_bytes(Some(budget))
+        || crate::pool::block_fits(
+            used,
+            crate::shadow::card_room_kept() + targets_to_come(),
+            room_line(budget),
+        );
+    crate::pool::note_full(!room);
+    room
+}
+
+#[cfg(windows)]
+fn targets_to_come() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let most = *MOST.get_or_init(|| {
+        std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(3072 << 20, |mb| mb.min(8192) << 20)
+    });
+    let targets = HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed));
+    most.saturating_sub(targets)
 }
 
 /// The bytes of the card's memory the texture queue leaves free for

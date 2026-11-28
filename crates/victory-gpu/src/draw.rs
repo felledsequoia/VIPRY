@@ -844,6 +844,8 @@ pub(crate) static HEAP_TEXTURES_WAITING: AtomicU64 = AtomicU64::new(0);
 /// Passes that made no texture because the card had no room
 /// (`crate::resource::room`), for the memory line.
 pub(crate) static HEAP_TEXTURES_FULL: AtomicU64 = AtomicU64::new(0);
+/// Slots held back because no pool block had room and the pool gate refused a new block.
+pub(crate) static HEAP_TEXTURES_NO_PLACE: AtomicU64 = AtomicU64::new(0);
 
 /// Frames after a whole upload of a texture picked by index at which its
 /// memory is looked at again, each counted from the look before.
@@ -3549,7 +3551,18 @@ impl State {
                     continue;
                 }
             };
-            let texture = timed(5, || crate::resource::host_resource(resource));
+            let texture = if room && crate::pool::full() && !baking && sync.is_none() && !required {
+                let (tex, waited) = timed(5, || crate::pool::waiting(|| crate::resource::host_resource(resource)));
+                if tex.is_none() && waited {
+                    HEAP_TEXTURES_NO_PLACE.fetch_add(1, Ordering::Relaxed);
+                    outcome(slot_outcome::HELD);
+                    tells.tell(index, write, Told::Later(frame, most));
+                    continue;
+                }
+                tex
+            } else {
+                timed(5, || crate::resource::host_resource(resource))
+            };
             if crate::residency::upload_refused() {
                 stop_reason = crate::texture::stage_why::Stop::UploadRefusedResource;
                 served = false;

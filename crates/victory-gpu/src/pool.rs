@@ -79,6 +79,11 @@ fn now() -> u64 {
     crate::host::now_ms()
 }
 
+mod gate;
+
+pub(crate) use gate::{block_fits, blocks_full, full, gate, note_full, waiting, waits};
+use gate::{BLOCKS, Grow, MADE, NOT_MADE, PAST, can_wait, fullest, may_grow, set_waited, smaller};
+
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_POOL").is_none_or(|v| v != "0"))
@@ -108,15 +113,27 @@ struct Ripe {
     started: u64,
     finished: u64,
     ahead: usize,
+    grow: Grow,
+    fullest: bool,
 }
 
 impl Ripe {
-    const ALL: Ripe = Ripe { started: 0, finished: 0, ahead: 0 };
+    const ALL: Ripe = Ripe { started: 0, finished: 0, ahead: 0, grow: Grow::Yes, fullest: false };
 
     fn now() -> Ripe {
         let (started, finished) = crate::host::submissions();
         // Not more than are kept ([`room`]): they would go and be made again.
-        Ripe { started, finished, ahead: ahead().min(SPARES.load(Ordering::Relaxed)) }
+        Ripe {
+            started,
+            finished,
+            ahead: ahead().min(SPARES.load(Ordering::Relaxed)),
+            grow: Grow::Yes,
+            fullest: fullest(),
+        }
+    }
+
+    fn pooled(self, len: u64) -> bool {
+        len != 0 && len <= if self.ahead > 0 { BLOCK } else { BLOCK / 2 }
     }
 
     fn is<B>(self, block: &Block<B>) -> bool {
@@ -180,6 +197,8 @@ pub(crate) struct Piece {
 struct Block<B> {
     memory: B,
     free: Ranges,
+    room: u64,
+    no_fit: Option<(u64, u64)>,
     /// The end of the highest piece ever taken: above it the memory is as
     /// it was made (zeros).
     used_to: u64,
@@ -199,17 +218,50 @@ struct Pool<B> {
     spare: usize,
     most: usize,
     retry_growth_at: u64,
+    no_fit: Option<(u64, u64)>,
 }
 
 impl<B: Clone> Pool<B> {
     const fn new(most: usize) -> Pool<B> {
-        Pool { blocks: Vec::new(), resting: VecDeque::new(), spare: 0, most, retry_growth_at: 0 }
+        Pool { blocks: Vec::new(), resting: VecDeque::new(), spare: 0, most, retry_growth_at: 0, no_fit: None }
     }
 
     /// A piece of `len` bytes and the memory it lies in, and whether that
     /// part was ever used before; `make` makes a block when none has room.
     fn take(&mut self, len: u64, align: u64, now: u64, make: impl FnMut() -> Option<B>) -> Option<(Piece, B, bool)> {
         self.take_ripe(len, align, now, Ripe::ALL, make)
+    }
+
+    fn find_slot(&mut self, len: u64, align: u64, ripe: Ripe) -> Option<(usize, u64)> {
+        if ripe.fullest {
+            let fits = |b: &&Block<B>| {
+                ripe.is(b) && b.room >= len && !b.no_fit.is_some_and(|(l, a)| len >= l && align >= a)
+            };
+            let mut order: Vec<(u64, usize)> = self
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| b.as_ref().filter(fits).map(|b| (b.room, i)))
+                .collect();
+            order.sort_unstable();
+            for (_, i) in order {
+                let Some(block) = self.blocks[i].as_mut() else { continue };
+                if let Some(start) = block.free.take(len, align) {
+                    return Some((i, start));
+                }
+                block.no_fit = Some(smaller(block.no_fit, len, align));
+            }
+            return None;
+        }
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            if let Some(block) = block
+                && ripe.is(block)
+                && let Some(start) = block.free.take(len, align)
+            {
+                return Some((i, start));
+            }
+        }
+        None
     }
 
     /// The same from a block that is ripe, if one has room; `make` makes one
@@ -222,39 +274,35 @@ impl<B: Clone> Pool<B> {
         ripe: Ripe,
         mut make: impl FnMut() -> Option<B>,
     ) -> Option<(Piece, B, bool)> {
-        // With blocks made ahead, what would be an allocation of its own (and
-        // new when the card first reads it) lies in one of those too.
-        if len == 0 || len > if ripe.ahead > 0 { BLOCK } else { BLOCK / 2 } {
+        if !ripe.pooled(len) {
             return None;
         }
         self.rested(now);
-        let mut found = None;
-        for (i, block) in self.blocks.iter_mut().enumerate() {
-            if let Some(block) = block
-                && ripe.is(block)
-                && let Some(start) = block.free.take(len, align)
-            {
-                found = Some((i, start));
-                break;
-            }
-        }
-        if found.is_none() && ripe.ahead > 0 {
-            // The one that has been there the longest.
+        let known = self.no_fit.is_some_and(|(l, a)| len >= l && align >= a);
+        let mut found = if known { None } else { self.find_slot(len, align, ripe) };
+        if found.is_none() && !known && ripe.ahead > 0 {
             let mut unripe: Vec<(u64, usize)> =
                 self.blocks.iter().enumerate().filter_map(|(i, b)| Some((b.as_ref()?.made, i))).collect();
             unripe.sort_unstable();
             found = unripe.into_iter().find_map(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
         }
-        // A failed 64 MiB block must not trigger another driver call for each
-        // small texture. Existing free ranges remain usable during backoff.
         let (i, start) = match found {
             Some(found) => found,
             None => {
+                if !known {
+                    self.no_fit = Some(smaller(self.no_fit, len, align));
+                }
+                if ripe.grow == Grow::No {
+                    return None;
+                }
                 let memory = self.grow(now, &mut make)?;
                 let i = self.add(memory, ripe.started);
                 (i, self.blocks[i].as_mut()?.free.take(len, align)?)
             }
         };
+        if let Some(block) = self.blocks[i].as_mut() {
+            block.room -= len;
+        }
         if ripe.ahead > 0 {
             if !ripe.is(self.blocks[i].as_ref()?) {
                 let n = UNRIPE.fetch_add(1, Ordering::Relaxed) + 1;
@@ -264,6 +312,7 @@ impl<B: Clone> Pool<B> {
             }
             let empty = self.blocks.iter().flatten().filter(|b| b.free.whole(BLOCK)).count();
             if empty < ripe.ahead
+                && ripe.grow == Grow::Yes
                 && let Some(memory) = self.grow(now, &mut make)
             {
                 self.add(memory, ripe.started);
@@ -294,7 +343,16 @@ impl<B: Clone> Pool<B> {
                 self.blocks.len() - 1
             }
         };
-        self.blocks[i] = Some(Block { memory, free: Ranges::new(BLOCK), used_to: 0, made, since: crate::host::now_ms() });
+        self.blocks[i] = Some(Block {
+            memory,
+            free: Ranges::new(BLOCK),
+            room: BLOCK,
+            no_fit: None,
+            used_to: 0,
+            made,
+            since: crate::host::now_ms(),
+        });
+        self.no_fit = None;
         i
     }
 
@@ -316,8 +374,11 @@ impl<B: Clone> Pool<B> {
             self.resting.pop_front();
             if let Some(block) = self.blocks[piece.block].as_mut() {
                 block.free.give(piece.start, piece.len);
+                block.room += piece.len;
+                block.no_fit = None;
                 any |= block.free.whole(BLOCK);
             }
+            self.no_fit = None;
         }
         // (Without a piece given back too, once there is less room.)
         let most = limit.min(self.most);
@@ -689,8 +750,14 @@ pub(crate) unsafe fn texture(
     if info.SizeInBytes == u64::MAX {
         return None;
     }
-    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
-    let (piece, heap, again) = lock(&TEXTURES).take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), || {
+    set_waited(false);
+    let mut ripe = Ripe::now();
+    ripe.grow = match (may_grow(now()), can_wait()) {
+        (true, _) => Grow::Yes,
+        (false, false) => Grow::Must,
+        (false, true) => Grow::No,
+    };
+    let taken = lock(&TEXTURES).take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), ripe, || {
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: BLOCK,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
@@ -709,8 +776,22 @@ pub(crate) unsafe fn texture(
             tracing::warn!(error = %e, "a block of texture memory is not resident");
             return None;
         }
+        if heap.is_some() {
+            BLOCKS[MADE].fetch_add(1, Ordering::Relaxed);
+            if ripe.grow == Grow::Must {
+                BLOCKS[PAST].fetch_add(1, Ordering::Relaxed);
+            }
+        }
         heap
-    })?;
+    });
+    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
+    let Some((piece, heap, again)) = taken else {
+        if ripe.grow == Grow::No && ripe.pooled(info.SizeInBytes) {
+            BLOCKS[NOT_MADE].fetch_add(1, Ordering::Relaxed);
+            set_waited(true);
+        }
+        return None;
+    };
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: the piece is no one else's; the heap lives while a piece of
     // it is taken.
@@ -852,7 +933,7 @@ mod tests {
             made.set(made.get() + 1);
             Some(made.get())
         };
-        let at = |started, finished| Ripe { started, finished, ahead: 2 };
+        let at = |started, finished| Ripe { started, finished, ahead: 2, ..Ripe::ALL };
         let take = |pool: &mut Pool<u64>, ripe| pool.take_ripe(BLOCK / 2, 65536, 0, ripe, make).unwrap().1;
         // Nothing runs: at once, and two are made ahead, one a time.
         assert_eq!(take(&mut pool, at(0, 0)), 1);
