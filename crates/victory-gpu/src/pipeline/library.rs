@@ -994,7 +994,7 @@ fn register(p: Arc<Pending>) -> Arc<WarmEntry> {
 
 pub(super) fn shared(p: Arc<Pending>) -> Arc<Pending> {
     let entry = register(p.clone());
-    if Arc::ptr_eq(&p, &entry.pipeline) || !p.same_inputs(&entry.pipeline) {
+    if Arc::ptr_eq(&p, &entry.pipeline) || !p.equal_inputs(&entry.pipeline) {
         p
     } else {
         entry.pipeline.clone()
@@ -1008,7 +1008,7 @@ pub(super) fn replayed(p: &Pending) -> Option<Arc<Pending>> {
         .get(&p.key)?
         .pipeline
         .clone();
-    p.same_inputs(&previous).then_some(previous)
+    p.equal_inputs(&previous).then_some(previous)
 }
 
 pub(super) struct Usage {
@@ -1021,7 +1021,7 @@ pub(super) struct Usage {
 /// the other object retains it, so the owner never holds its own Arc.
 pub(super) fn usage(p: &Arc<Pending>) -> Usage {
     let entry = register(p.clone());
-    let shared = (!Arc::ptr_eq(p, &entry.pipeline) && p.same_inputs(&entry.pipeline))
+    let shared = (!Arc::ptr_eq(p, &entry.pipeline) && p.equal_inputs(&entry.pipeline))
         .then(|| entry.pipeline.clone());
     Usage {
         calls: entry.calls.clone(),

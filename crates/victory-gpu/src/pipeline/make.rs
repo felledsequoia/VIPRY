@@ -62,8 +62,8 @@ pub(crate) struct Pending {
     scene_input: bool,
     /// Why this pipeline is intentionally skipped (e.g. RT resolve without BVH).
     left_out: Option<&'static str>,
-    compatibility: OnceLock<blake3::Hash>,
-    donor: OnceLock<Arc<Pending>>,
+    fingerprint_cache: OnceLock<blake3::Hash>,
+    look_alike_of: OnceLock<Arc<Pending>>,
     usage: OnceLock<super::library::Usage>,
     replayed: AtomicBool,
     /// Microseconds first uses waited for it, over all frames ([`super::wait_each`]).
@@ -254,8 +254,8 @@ impl Pending {
             rescued: AtomicBool::new(false),
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
-            compatibility: OnceLock::new(),
-            donor: OnceLock::new(),
+            fingerprint_cache: OnceLock::new(),
+            look_alike_of: OnceLock::new(),
             usage: OnceLock::new(),
             replayed: AtomicBool::new(false),
             waited_us: AtomicU64::new(0),
@@ -278,12 +278,12 @@ impl Pending {
                 made
             })
         });
-        if standins()
+        if look_alikes()
             && self.left_out.is_none()
             && self.made.get().is_some_and(Option::is_some)
-            && let Some(key) = self.compatibility()
+            && let Some(key) = self.fingerprint()
         {
-            donors()
+            completed()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(key, Arc::downgrade(self));
@@ -294,80 +294,82 @@ impl Pending {
     }
 }
 
-fn standins() -> bool {
+/// Whether a pending draw may borrow a completed pipeline with the same
+/// effective inputs. Off unless `VICTORY_PIPELINE_STANDINS=1`.
+fn look_alikes() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_STANDINS").is_some_and(|v| v == "1"))
 }
 
-/// Approach after XCL 625a0f3: share an existing driver pipeline across
-/// compatible title objects. Here the donor actually draws. The same interned
-/// shaders give it the same root bindings, resource accesses and mesh launch
-/// convention. Only state that D3D12 ignores can differ.
+/// Pipelines whose host object is complete, by the inputs the driver sees.
+/// Their keys are local to this run; they are not saved with the recipes.
+fn completed() -> &'static Mutex<HashMap<blake3::Hash, Weak<Pending>>> {
+    static TABLE: OnceLock<Mutex<HashMap<blake3::Hash, Weak<Pending>>>> = OnceLock::new();
+    TABLE.get_or_init(Mutex::default)
+}
+
 impl Pending {
-    fn compatibility(&self) -> Option<blake3::Hash> {
-        let graphics = self.graphics.as_ref()?;
-        if self.shaders.is_empty()
-            || self
-                .shaders
-                .iter()
-                .any(|s| !matches!(s.stage, "vertex" | "mesh" | "pixel"))
-        {
+    /// A fingerprint of the inputs the driver uses: interned shader objects
+    /// and graphics state that D3D12 does not ignore. Compute entries are
+    /// excluded because a wave-size mismatch would change the host object.
+    fn fingerprint(&self) -> Option<blake3::Hash> {
+        let state = self.graphics.as_ref()?;
+        let usable = !self.shaders.is_empty()
+            && self.shaders.iter().all(|s| matches!(s.stage, "vertex" | "mesh" | "pixel"));
+        if !usable {
             return None;
         }
-        Some(*self.compatibility.get_or_init(|| {
-            let mut hash = blake3::Hasher::new();
-            hash.update(&self.shaders.len().to_le_bytes());
+        Some(*self.fingerprint_cache.get_or_init(|| {
+            let mut bytes = Vec::new();
+            bytes.extend((self.shaders.len() as u64).to_le_bytes());
             for shader in &self.shaders {
-                hash.update(&(Arc::as_ptr(shader) as usize).to_le_bytes());
+                bytes.extend((Arc::as_ptr(shader) as usize as u64).to_le_bytes());
             }
-            hash.update(&graphics.cache_bytes(true));
-            hash.finalize()
+            bytes.extend(state.cache_bytes(true));
+            blake3::hash(&bytes)
         }))
     }
 
-    fn standin(&self) -> Option<&HostPipeline> {
+    /// A completed pipeline we can draw with while this one is compiled.
+    fn look_alike(&self) -> Option<&HostPipeline> {
         if let Some(real) = self.made.get() {
             return real.as_ref();
         }
-        let key = self.compatibility()?;
-        let donor = if let Some(p) = self.donor.get() {
-            p
+        let key = self.fingerprint()?;
+        let donor = if let Some(known) = self.look_alike_of.get() {
+            known
         } else {
-            let mut table = donors().lock().unwrap_or_else(|e| e.into_inner());
+            let mut table = completed().lock().unwrap_or_else(|e| e.into_inner());
+            // Another thread can finish our own build while we wait.
             if let Some(real) = self.made.get() {
                 return real.as_ref();
             }
-            let Some(p) = table.get(&key)?.upgrade() else {
+            let weak = table.get(&key)?.clone();
+            let Some(candidate) = weak.upgrade() else {
                 table.remove(&key);
                 return None;
             };
-            self.donor.get_or_init(|| p)
+            self.look_alike_of.get_or_init(|| candidate)
         };
-        let host = donor.made.get()?.as_ref()?;
+        let built = donor.made.get()?.as_ref()?;
         STANDIN_HITS.fetch_add(1, Ordering::Relaxed);
-        Some(host)
+        Some(built)
     }
 
-    /// The short key in the old early list was only a scheduling hint.
-    /// Sharing a built object also requires matching the complete inputs.
-    pub(super) fn same_inputs(&self, other: &Self) -> bool {
-        self.shaders.len() == other.shaders.len()
-            && self
-                .shaders
-                .iter()
-                .zip(&other.shaders)
-                .all(|(a, b)| Arc::ptr_eq(a, b))
-            && match (&self.graphics, &other.graphics) {
-                (None, None) => true,
-                (Some(a), Some(b)) => a.cache_bytes(false) == b.cache_bytes(false),
-                _ => false,
-            }
+    /// Whether two objects would produce the same host pipeline. The short
+    /// key alone is only a scheduling hint; the whole input set is compared.
+    pub(super) fn equal_inputs(&self, other: &Self) -> bool {
+        if self.shaders.len() != other.shaders.len()
+            || !self.shaders.iter().zip(&other.shaders).all(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            return false;
+        }
+        match (&self.graphics, &other.graphics) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.cache_bytes(false) == b.cache_bytes(false),
+            _ => false,
+        }
     }
-}
-
-fn donors() -> &'static Mutex<HashMap<blake3::Hash, Weak<Pending>>> {
-    static DONORS: OnceLock<Mutex<HashMap<blake3::Hash, Weak<Pending>>>> = OnceLock::new();
-    DONORS.get_or_init(Mutex::default)
 }
 
 pub(super) static STANDIN_HITS: AtomicU64 = AtomicU64::new(0);
@@ -515,11 +517,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
-        if standins() && p.compatibility().is_some() {
+        if look_alikes() && p.fingerprint().is_some() {
             if let Some(real) = p.made.get() {
                 return real.as_ref();
             }
-            if let Some(host) = p.standin() {
+            if let Some(host) = p.look_alike() {
                 return Some(host);
             }
             STANDIN_MISSES.fetch_add(1, Ordering::Relaxed);
@@ -1263,7 +1265,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_graphics_can_bind_the_donor_then_the_real_pipeline() {
+    fn a_pending_draw_borrows_a_finished_pipeline_with_the_same_inputs() {
         use victory_shader::{HwStage, emit::HostShader};
         use windows::Win32::Graphics::Direct3D12::*;
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_D32_FLOAT;
@@ -1280,7 +1282,7 @@ mod tests {
         .unwrap();
         let shader = Arc::new(Shader {
             stage: "vertex",
-            hash: "synthetic-standin".into(),
+            hash: "synthetic-look-alike".into(),
             container: vec![],
             ambient: None,
             program: None,
@@ -1307,10 +1309,12 @@ mod tests {
                 },
             })),
         });
-        let make = |stencil_mask| {
-            let mut g = GraphicsState::default();
-            g.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-            let format = [16u32, DXGI_FORMAT_D32_FLOAT.0 as u32];
+        // Two states differ only in the stencil write mask, which the
+        // fingerprint ignores and the full comparison does not.
+        let pipeline = |mask| {
+            let mut state = GraphicsState::default();
+            state.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            let formats = [16u32, DXGI_FORMAT_D32_FLOAT.0 as u32];
             #[repr(C)]
             struct Depth(u32, D3D12_DEPTH_STENCIL_DESC);
             let keep = D3D12_DEPTH_STENCILOP_DESC {
@@ -1325,43 +1329,42 @@ mod tests {
                     DepthEnable: true.into(),
                     DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL,
                     DepthFunc: D3D12_COMPARISON_FUNC_LESS,
-                    StencilWriteMask: stencil_mask,
+                    StencilWriteMask: mask,
                     FrontFace: keep,
                     BackFace: keep,
                     ..Default::default()
                 },
             );
-            // SAFETY: a complete depth-format subobject.
-            unsafe { g.read(16, format.as_ptr().cast()) };
-            // SAFETY: a complete depth-stencil subobject.
-            unsafe { g.read(11, (&raw const depth).cast()) };
-            Arc::new(Pending::new(vec![shader.clone()], Some(Box::new(g))))
+            // SAFETY: both subobjects are complete.
+            unsafe {
+                state.read(16, formats.as_ptr().cast());
+                state.read(11, (&raw const depth).cast());
+            }
+            Arc::new(Pending::new(vec![shader.clone()], Some(Box::new(state))))
         };
-        let donor = make(0xff);
-        assert!(now(&donor));
-        let p = make(1);
-        assert!(!p.same_inputs(&donor));
-        let key = p.compatibility().unwrap();
-        assert_eq!(Some(key), donor.compatibility());
-        donors().lock().unwrap().insert(key, Arc::downgrade(&donor));
-        let fallback = p.standin().unwrap() as *const HostPipeline;
-        assert!(std::ptr::eq(
-            fallback,
-            donor.made.get().unwrap().as_ref().unwrap()
-        ));
-        if standins() {
-            p.queue_state.store(MAKING, Ordering::Relaxed);
-            assert!(std::ptr::eq(fallback, ready(&p).unwrap()));
-            assert!(p.made.get().is_none());
+        let finished = pipeline(0xff);
+        assert!(now(&finished));
+        let pending = pipeline(1);
+        assert!(!pending.equal_inputs(&finished));
+        let key = pending.fingerprint().unwrap();
+        assert_eq!(Some(key), finished.fingerprint());
+        completed().lock().unwrap().insert(key, Arc::downgrade(&finished));
+        let borrowed = pending.look_alike().unwrap() as *const HostPipeline;
+        let built = finished.made.get().unwrap().as_ref().unwrap();
+        assert!(std::ptr::eq(borrowed, built));
+        if look_alikes() {
+            pending.queue_state.store(MAKING, Ordering::Relaxed);
+            assert!(std::ptr::eq(borrowed, ready(&pending).unwrap()));
+            assert!(pending.made.get().is_none());
         }
-        drop(donor);
-        assert!(std::ptr::eq(fallback, p.standin().unwrap()));
-        assert!(now(&p));
-        assert!(!std::ptr::eq(fallback, p.standin().unwrap()));
-        let refused = make(2);
+        drop(finished);
+        assert!(std::ptr::eq(borrowed, pending.look_alike().unwrap()));
+        assert!(now(&pending));
+        assert!(!std::ptr::eq(borrowed, pending.look_alike().unwrap()));
+        let refused = pipeline(2);
         assert!(refused.made.set(None).is_ok());
-        assert!(refused.standin().is_none());
-        assert!(Pending::new(vec![shader], None).compatibility().is_none());
+        assert!(refused.look_alike().is_none());
+        assert!(Pending::new(vec![shader], None).fingerprint().is_none());
     }
 
     #[test]
