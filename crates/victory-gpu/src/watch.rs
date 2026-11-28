@@ -33,6 +33,8 @@ use std::sync::{Condvar, Mutex, RwLock};
 
 mod ask_noreset;
 mod ask_ranges;
+// `VICTORY_FAULT_RETRY`.
+mod fault_retry;
 // `VICTORY_COMMIT_MEMO`.
 pub(crate) mod journal_seq;
 pub(crate) mod read_journal;
@@ -3682,8 +3684,11 @@ pub(crate) fn install() {
         // (then nothing waits for the lock), and a copy may have guarded it
         // again since that (then it is ours again, not read-only for some
         // other reason).
+        let rip = r.ExceptionAddress as usize;
         for _ in 0..3 {
-            if !PROTECTED.any(block, block + 1) && writable(at) {
+            if !PROTECTED.any(block, block + 1)
+                && (fault_retry::should_retry(rip, at) || writable(at))
+            {
                 #[cfg(feature = "diagnostics")]
                 crate::faultbook::note(crate::faultbook::What::Open, block, 0, 0);
                 return EXCEPTION_CONTINUE_EXECUTION;
@@ -3695,6 +3700,7 @@ pub(crate) fn install() {
             let (opened, waited) = protect_count::in_fault(|| open_faulted(at));
             let _ = waited;
             if opened != 0 {
+                fault_retry::clear();
                 // Renderer port #2's fallback says who wrote a block of the heap.
                 crate::port_descriptors::faulted(at, r.ExceptionAddress as usize);
                 writer_census::note_fault(at, r.ExceptionAddress as usize);
