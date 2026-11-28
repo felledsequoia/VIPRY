@@ -32,6 +32,8 @@
 
 use std::sync::OnceLock;
 
+mod row_runs;
+
 /// A swizzle mode, by its hardware number (addrlib's `ADDR_SW_*` order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Swizzle(pub u32);
@@ -710,6 +712,9 @@ impl Layout {
         let linear = self.desc.swizzle == Swizzle::LINEAR;
         // The row and depth contribute one common base to every column, so
         // the same contiguous runs repeat on every row, including mip tails.
+        // With the switch on they are taken from the shared pattern once for
+        // the mip instead of being found again for every row.
+        let shared = row_runs::on().then(|| row_runs::for_mip(self, m)).flatten();
         let mut runs = Vec::new();
         if !linear {
             let mut first_linear = 0;
@@ -742,6 +747,15 @@ impl Layout {
                     copy_run::<DETILE>(src, dst, tiled_row as usize, linear_row, bytes);
                 } else {
                     let tiled_row = (base + self.row(m, y, inner)) as usize;
+                    if let Some(shared) = &shared {
+                        match shared.bytes {
+                            8 => row_runs::row::<8, DETILE>(shared, src, dst, tiled_row, linear_row, bytes),
+                            16 => row_runs::row::<16, DETILE>(shared, src, dst, tiled_row, linear_row, bytes),
+                            32 => row_runs::row::<32, DETILE>(shared, src, dst, tiled_row, linear_row, bytes),
+                            _ => unreachable!(),
+                        }
+                        continue;
+                    }
                     match chunk_size {
                         Some(8) if tiled_row.is_multiple_of(8) => {
                             copy_runs::<8, DETILE>(src, dst, body, tiled_row, linear_row)
