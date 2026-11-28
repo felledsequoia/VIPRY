@@ -2883,15 +2883,16 @@ impl State {
         if !is_bake && !(first && early_ms > 0) {
             return;
         }
-        let Some(heap) = self
+        let Some((heap_this, heap)) = self
             .heaps
             .iter()
             .filter(|&&h| h != 0)
-            .map(|&h| crate::descriptor::heap(h as This))
-            .find(|h| !h.samplers())
+            .map(|&h| (h as This, crate::descriptor::heap(h as This)))
+            .find(|(_, h)| !h.samplers())
         else {
             return;
         };
+        crate::texture::upload_thread::notify(heap_this);
         let Some(host) = heap.host() else {
             return;
         };
@@ -6110,6 +6111,9 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
     }
     match (view, kind) {
         (View::Shader(resource, _), ResourceType::Srv) => {
+            if !crate::descriptor::IN_TEXTURE_PASS.get() {
+                crate::texture::upload_thread::record_draw_read(*resource as This);
+            }
             // A view the title placed, in another format, in the memory of
             // a texture the host writes: that texture's texels, copied on
             // the host (title memory does not have them).

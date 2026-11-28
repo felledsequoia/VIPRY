@@ -17,6 +17,7 @@
 
 pub(crate) mod ahead;
 pub(crate) mod stage_why;
+pub(crate) mod upload_thread;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

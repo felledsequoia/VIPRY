@@ -100,6 +100,11 @@ pub(crate) fn take(resource: This, first: u32, there: u64) -> Option<Taken> {
     if on() { claim(resource, first, there) } else { None }
 }
 
+/// Same as [`take`], for `VICTORY_TEXTURE_THREAD=1` even when `VICTORY_UPLOAD_AHEAD` is off.
+pub(crate) fn take_any(resource: This, first: u32, there: u64) -> Option<Taken> {
+    claim(resource, first, there)
+}
+
 fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
     workers()?;
     let turned_down = || {
