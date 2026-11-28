@@ -3980,6 +3980,7 @@ mod front_plan;
 // `VICTORY_FRONT_WAIT`.
 mod front_wait;
 mod lean;
+mod refresh_once;
 mod menu;
 mod pacing;
 mod panel;
@@ -8593,6 +8594,8 @@ struct Batch {
     /// What the submission has done of each copy set, and what happened to
     /// its copies since (`VICTORY_REFRESH_SET`, host/sets.rs).
     sets: sets::Seen,
+    /// Ranges brought up to date in this submission (`VICTORY_REFRESH_ONCE=1`).
+    once: refresh_once::Seen,
     /// With `VICTORY_TITLE_WRITE_RANGE_CHECK=1`: the refreshes a title write
     /// left standing in `ahead` (copy, from, to), and whether each had
     /// nothing new before the write ([`Batch::kept_checked`]).
@@ -8904,6 +8907,7 @@ impl Batch {
         self.touches.clear();
         self.declared.clear();
         self.sets.clear();
+        self.once.clear();
         self.kept.clear();
         self.range_off = false;
         SPARE_BATCH.set(Some(self));
@@ -8959,6 +8963,9 @@ impl Batch {
         let end = address + len;
         let key = std::sync::Arc::as_ptr(shadow) as usize;
         if self.ahead.get(&key).is_some_and(|&(from, to)| from <= address && end <= to) {
+            return;
+        }
+        if self.once.check_and_skip(key, address, end) {
             return;
         }
         match self.index.get(&key) {
@@ -9034,6 +9041,7 @@ impl Batch {
         if !self.front {
             self.ahead.remove(&(std::sync::Arc::as_ptr(shadow) as usize));
         }
+        self.once.remove(std::sync::Arc::as_ptr(shadow) as usize);
         // What the shaders write makes every later occurrence of a set add
         // this copy again, as the plain refreshes did, and anything that
         // overlaps it.
@@ -9115,6 +9123,7 @@ impl Batch {
                 self.sets.dropped_all();
             }
         }
+        self.once.title_written(over);
         self.textures.clear();
         self.declared.clear();
     }
@@ -9382,6 +9391,7 @@ impl Batch {
     }
 
     fn flush_all(&mut self) {
+        self.once.note_flushed(&self.refreshes);
         // Most of a flush's copies are as they were: they are told so here,
         // from what the submission's asking found, before anything is asked
         // and any thread woken. (Thousands of them, the heap's buffer views
