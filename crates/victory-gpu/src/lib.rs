@@ -94,6 +94,8 @@ mod popwatch;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod unmapped_look;
 #[cfg(windows)]
+mod unmapped_retry;
+#[cfg(windows)]
 mod primitive;
 pub mod query;
 pub mod queue;

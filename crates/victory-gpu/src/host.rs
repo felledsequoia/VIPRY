@@ -3943,6 +3943,7 @@ fn late_line(frames: f64) {
     crate::picked::log(frames);
     #[cfg(feature = "diagnostics")]
     crate::unmapped_look::log();
+    crate::unmapped_retry::log();
     #[cfg(feature = "diagnostics")]
     log_blame(frames);
     if late_exact() {

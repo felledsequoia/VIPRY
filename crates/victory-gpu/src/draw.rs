@@ -3398,6 +3398,7 @@ impl State {
                     HEAP_TEXTURES_AWAY.fetch_add(1, Ordering::Relaxed);
                     #[cfg(feature = "diagnostics")]
                     crate::unmapped_look::passed_over(index, write, address, len, frame);
+                    crate::unmapped_retry::note_unmapped(index, write, address, len);
                     outcome(slot_outcome::AWAY);
                     // Streamed out: what the slot showed is let go.
                     rest(0, || host.texture_slot_gone(index));
@@ -3406,6 +3407,7 @@ impl State {
                 }
                 #[cfg(feature = "diagnostics")]
                 crate::unmapped_look::looked_mapped(index, write, frame);
+                crate::unmapped_retry::clear(index);
                 rest(0, || host.texture_slot_here(index));
                 there = Some(mapped);
                 if mapped < len {

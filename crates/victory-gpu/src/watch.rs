@@ -3318,6 +3318,7 @@ pub fn title_memory_remapped(at: usize, len: usize) {
     crate::texback::remapped(at, len);
     #[cfg(feature = "diagnostics")]
     crate::unmapped_look::remapped(at, len);
+    crate::unmapped_retry::remapped(at, len);
     open(&mut title_memory_changed(at, len), at, at.saturating_add(len));
 }
 

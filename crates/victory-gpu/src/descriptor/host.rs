@@ -2517,6 +2517,19 @@ impl HostHeap {
     pub(crate) fn texture_slots_remapped(&self, frame: u64) -> usize {
         use std::sync::atomic::Ordering::Relaxed;
         self.texture_slots_page_written(frame);
+        let retry_ready = crate::unmapped_retry::take_ready();
+        if !retry_ready.is_empty() {
+            let mut textures = self.queue(super::queue_site::MADE_DUE);
+            let mut woken = 0;
+            for (slot, write) in retry_ready {
+                if let Some(w) = textures.same(slot, write) {
+                    w.due = w.due.min(frame);
+                    w.looks = 0;
+                    woken += 1;
+                }
+            }
+            crate::unmapped_retry::note_woken(woken);
+        }
         let mut ranges = std::mem::take(&mut *REMAPPED.lock().unwrap_or_else(|e| e.into_inner()));
         if ranges.is_empty() {
             return 0;
