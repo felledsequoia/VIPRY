@@ -7,11 +7,20 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=VICTORY_STACK_16MB");
     let agility = std::env::var_os("CARGO_FEATURE_AGILITY").is_some();
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if agility && msvc {
         // DATA: they are variables the runtime reads, not functions.
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
+    }
+    // Threads made without a stack size take the executable's default.
+    // Host graphics drivers compile large shaders on such threads under
+    // Wine and can overflow the linker's 1 MiB. Reserve 16 MiB instead,
+    // only when asked: pages are committed as they are used.
+    if std::env::var("VICTORY_STACK_16MB").as_deref() == Ok("1") && msvc {
+        println!("cargo:rustc-link-arg-bins=/STACK:16777216");
+        println!("cargo:warning=VICTORY_STACK_16MB: a 16 MiB default thread stack is reserved");
     }
 }
