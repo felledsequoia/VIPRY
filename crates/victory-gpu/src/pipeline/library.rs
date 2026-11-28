@@ -961,30 +961,31 @@ pub(super) fn warm_enabled() -> bool {
         && *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_WARMUP").is_some_and(|v| v == "1"))
 }
 
-/// Approach after XCL 354ce0c: record the pipelines requested by a bind.
-/// The old early list held 2,752 keys, but a key alone cannot start a build
-/// before the title creates the object. Keep the construction inputs and
-/// rank them by host pipeline lookups during the last recorded run.
-struct WarmEntry {
+/// A pipeline whose construction inputs are kept between launches. The old
+/// early list held short keys only, which cannot start a build before the
+/// title creates its object. The number of host lookups decides the order in
+/// which saved inputs are replayed at the next start.
+struct Saved {
     pipeline: Arc<Pending>,
-    calls: Arc<AtomicU64>,
-    stored: AtomicBool,
+    uses: Arc<AtomicU64>,
+    saved: AtomicBool,
 }
 
-fn catalog() -> &'static Mutex<HashMap<String, Arc<WarmEntry>>> {
-    static CATALOG: OnceLock<Mutex<HashMap<String, Arc<WarmEntry>>>> = OnceLock::new();
-    CATALOG.get_or_init(Mutex::default)
+fn shelf() -> &'static Mutex<HashMap<String, Arc<Saved>>> {
+    static TABLE: OnceLock<Mutex<HashMap<String, Arc<Saved>>>> = OnceLock::new();
+    TABLE.get_or_init(Mutex::default)
 }
 
-fn register(p: Arc<Pending>) -> Arc<WarmEntry> {
-    let mut table = catalog().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = table.get(&p.key) {
-        return entry.clone();
+/// Put `p` on the shelf, or return the object already filed under its key.
+fn remember(p: Arc<Pending>) -> Arc<Saved> {
+    let mut table = shelf().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(old) = table.get(&p.key) {
+        return old.clone();
     }
-    let entry = Arc::new(WarmEntry {
+    let entry = Arc::new(Saved {
         pipeline: p,
-        calls: Arc::new(AtomicU64::new(0)),
-        stored: AtomicBool::new(false),
+        uses: Arc::new(AtomicU64::new(0)),
+        saved: AtomicBool::new(false),
     });
     if table.len() < EARLY_MAX {
         table.insert(entry.pipeline.key.clone(), entry.clone());
@@ -992,8 +993,9 @@ fn register(p: Arc<Pending>) -> Arc<WarmEntry> {
     entry
 }
 
-pub(super) fn shared(p: Arc<Pending>) -> Arc<Pending> {
-    let entry = register(p.clone());
+/// Use the already-known object when its whole input set matches.
+pub(super) fn canonical(p: Arc<Pending>) -> Arc<Pending> {
+    let entry = remember(p.clone());
     if Arc::ptr_eq(&p, &entry.pipeline) || !p.equal_inputs(&entry.pipeline) {
         p
     } else {
@@ -1001,30 +1003,28 @@ pub(super) fn shared(p: Arc<Pending>) -> Arc<Pending> {
     }
 }
 
-pub(super) fn replayed(p: &Pending) -> Option<Arc<Pending>> {
-    let previous = catalog()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&p.key)?
-        .pipeline
-        .clone();
-    p.equal_inputs(&previous).then_some(previous)
+/// A pipeline restored from the saved recipes that matches `p`.
+pub(super) fn from_recipe(p: &Pending) -> Option<Arc<Pending>> {
+    let table = shelf().lock().unwrap_or_else(|e| e.into_inner());
+    let prior = table.get(&p.key)?.pipeline.clone();
+    drop(table);
+    p.equal_inputs(&prior).then_some(prior)
 }
 
 pub(super) struct Usage {
-    pub(super) calls: Arc<AtomicU64>,
+    pub(super) uses: Arc<AtomicU64>,
     pub(super) shared: Option<Arc<Pending>>,
 }
 
-/// A title can create its object while the reader is still opening its
-/// saved recipe. Whichever object registered first owns the build. Only
-/// the other object retains it, so the owner never holds its own Arc.
-pub(super) fn usage(p: &Arc<Pending>) -> Usage {
-    let entry = register(p.clone());
+/// The lookup counter and, when the title creates a second object with the
+/// same inputs, the object that owns the build. Only the second object keeps
+/// a reference, so the owner does not hold its own Arc.
+pub(super) fn binding(p: &Arc<Pending>) -> Usage {
+    let entry = remember(p.clone());
     let shared = (!Arc::ptr_eq(p, &entry.pipeline) && p.equal_inputs(&entry.pipeline))
         .then(|| entry.pipeline.clone());
     Usage {
-        calls: entry.calls.clone(),
+        uses: entry.uses.clone(),
         shared,
     }
 }
@@ -1046,127 +1046,132 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid pipeline recipe")
 }
 
-fn read_bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+/// Read a file whole, refusing one larger than the caller's bound.
+fn whole_file(path: &Path, bound: usize) -> io::Result<Vec<u8>> {
     let file = std::fs::File::open(path)?;
-    if file.metadata()?.len() > limit as u64 {
+    if file.metadata()?.len() > bound as u64 {
         return Err(invalid());
     }
     let mut bytes = Vec::new();
-    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
+    let read = file.take(bound as u64 + 1).read_to_end(&mut bytes)?;
+    if read > bound {
         return Err(invalid());
     }
     Ok(bytes)
 }
 
+fn usable_key(key: &str) -> bool {
+    key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The saved order: most looked-up keys first, ties by key.
 fn ranking(dir: &Path) -> io::Result<Vec<(String, u64)>> {
-    let bytes = match read_bounded(&dir.join(ORDER_FILE), 1 << 20) {
+    let bytes = match whole_file(&dir.join(ORDER_FILE), 1 << 20) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         result => result?,
     };
-    let mut rows = HashMap::new();
-    for line in std::str::from_utf8(&bytes).map_err(|_| invalid())?.lines() {
-        let Some((count, key)) = line.split_once(' ') else {
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+    let mut counts = HashMap::new();
+    for row in text.lines() {
+        let mut parts = row.split(' ');
+        let (Some(count), Some(key)) = (parts.next(), parts.next()) else {
             continue;
         };
-        if key.len() == 32
-            && key.bytes().all(|b| b.is_ascii_hexdigit())
-            && let Ok(count) = count.parse::<u64>()
-        {
-            rows.insert(key.to_owned(), count);
+        if parts.next().is_none() && usable_key(key) && let Ok(n) = count.parse::<u64>() {
+            counts.insert(key.to_owned(), n);
         }
     }
-    Ok(rank(rows))
+    Ok(rank(counts))
 }
 
-fn rank(rows: HashMap<String, u64>) -> Vec<(String, u64)> {
-    let mut rows: Vec<_> = rows.into_iter().collect();
-    rows.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+fn rank(counts: HashMap<String, u64>) -> Vec<(String, u64)> {
+    let mut rows: Vec<_> = counts.into_iter().collect();
+    rows.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     rows.truncate(EARLY_MAX);
     rows
 }
 
-/// Save complete inputs before publishing their key in the order file.
-/// Each distinct shader container takes space once across all recipes.
-fn write_recipe(dir: &Path, p: &Pending, shaders: &mut HashSet<blake3::Hash>) -> io::Result<()> {
-    let count = u8::try_from(p.shaders.len()).map_err(|_| invalid())?;
-    if count == 0 || usize::from(count) > STAGES.len() {
+/// Store the shader containers once, then the recipe with a checksum. The
+/// key goes in the order file only after the recipe is complete.
+fn write_recipe(dir: &Path, p: &Pending, seen: &mut HashSet<blake3::Hash>) -> io::Result<()> {
+    let count = p.shaders.len();
+    if count == 0 || count > STAGES.len() {
         return Err(invalid());
     }
-    let mut bytes = vec![count];
-    for s in &p.shaders {
-        let kind = STAGES
-            .iter()
-            .position(|&kind| kind == s.stage)
-            .ok_or_else(invalid)?;
-        let hash = blake3::hash(&s.container);
-        if !shaders.contains(&hash) {
-            publish(&dir.join(hash.to_hex().as_str()), &s.container)?;
-            shaders.insert(hash);
+    let mut bytes = vec![count as u8];
+    for shader in &p.shaders {
+        let kind = STAGES.iter().position(|&name| name == shader.stage).ok_or_else(invalid)?;
+        let digest = blake3::hash(&shader.container);
+        if seen.insert(digest) {
+            publish(&dir.join(digest.to_hex().as_str()), &shader.container)?;
         }
         bytes.push(kind as u8);
-        bytes.extend_from_slice(hash.as_bytes());
+        bytes.extend_from_slice(digest.as_bytes());
     }
-    if let Some(g) = &p.graphics {
-        bytes.extend(g.cache_bytes(false));
+    if let Some(state) = &p.graphics {
+        bytes.extend(state.cache_bytes(false));
     }
     let checksum = blake3::hash(&bytes);
-    bytes.extend_from_slice(checksum.as_bytes());
+    bytes.extend(checksum.as_bytes());
     publish(&dir.join(&p.key), &bytes)
 }
 
+/// Write to a private name first so a reader never sees a partial file.
 fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(tmp, path)
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&temp, bytes)?;
+    std::fs::rename(temp, path)
 }
 
 fn read_recipe(
     dir: &Path,
     key: &str,
-    verified: &mut HashMap<blake3::Hash, Arc<super::Shader>>,
+    known: &mut HashMap<blake3::Hash, Arc<super::Shader>>,
 ) -> io::Result<Pending> {
-    let file = read_bounded(&dir.join(key), 1 << 20)?;
-    let (mut bytes, checksum) = file.split_last_chunk::<32>().ok_or_else(invalid)?;
-    if blake3::hash(bytes).as_bytes() != checksum {
+    let file = whole_file(&dir.join(key), 1 << 20)?;
+    let split = file.len().checked_sub(32).ok_or_else(invalid)?;
+    let (body, tail) = file.split_at(split);
+    let checksum: &[u8; 32] = tail.try_into().map_err(|_| invalid())?;
+    if blake3::hash(body).as_bytes() != checksum {
         return Err(invalid());
     }
-    let count = usize::from(*bytes.split_off_first().ok_or_else(invalid)?);
+    let (&count, mut rest) = body.split_first().ok_or_else(invalid)?;
+    let count = usize::from(count);
     if count == 0 || count > STAGES.len() {
         return Err(invalid());
     }
     let mut shaders = Vec::with_capacity(count);
     for _ in 0..count {
-        let kind = *bytes.split_off_first().ok_or_else(invalid)? as usize;
-        let stage = *STAGES.get(kind).ok_or_else(invalid)?;
-        let digest = *bytes
-            .split_off(..32)
-            .and_then(<[u8]>::as_array::<32>)
-            .ok_or_else(invalid)?;
-        let hash = blake3::Hash::from_bytes(digest);
-        let shader = match verified.get(&hash) {
+        let (&kind, tail) = rest.split_first().ok_or_else(invalid)?;
+        rest = tail;
+        let stage = STAGES.get(usize::from(kind)).ok_or_else(invalid)?;
+        if rest.len() < 32 {
+            return Err(invalid());
+        }
+        let (digest, tail) = rest.split_at(32);
+        rest = tail;
+        let digest = blake3::Hash::from_bytes(digest.try_into().map_err(|_| invalid())?);
+        let shader = match known.get(&digest) {
             Some(shader) => shader.clone(),
             None => {
-                let source = read_bounded(&dir.join(hash.to_hex().as_str()), 64 << 20)?;
-                if blake3::hash(&source) != hash {
+                let container = whole_file(&dir.join(digest.to_hex().as_str()), 64 << 20)?;
+                if blake3::hash(&container) != digest {
                     return Err(invalid());
                 }
-                let shader = super::shader(stage, &source);
-                verified.insert(hash, shader.clone());
+                let shader = super::shader(stage, &container);
+                known.insert(digest, shader.clone());
                 shader
             }
         };
-        if shader.stage != stage {
+        if shader.stage != *stage {
             return Err(invalid());
         }
         shaders.push(shader);
     }
-    let graphics = if bytes.is_empty() {
+    let graphics = if rest.is_empty() {
         None
     } else {
-        Some(Box::new(
-            super::host::GraphicsState::from_cache(bytes).ok_or_else(invalid)?,
-        ))
+        Some(Box::new(super::host::GraphicsState::from_cache(rest).ok_or_else(invalid)?))
     };
     let p = Pending::new(shaders, graphics);
     if p.key != key {
@@ -1185,26 +1190,26 @@ pub(super) fn start_warmup() {
     static START: std::sync::Once = std::sync::Once::new();
     let Some(dir) = DIR.get() else { return };
     START.call_once(|| {
-        let dir = dir.join(RECIPE_DIR);
+        let folder = dir.join(RECIPE_DIR);
         let worker = std::thread::Builder::new()
             .name("victory-pipeline-warmup".into())
             .spawn(move || {
-                let rows = match ranking(&dir) {
-                    Ok(rows) => rows,
+                let order = match ranking(&folder) {
+                    Ok(order) => order,
                     Err(error) => {
                         tracing::warn!(%error, "pipeline warm-up order unreadable");
                         return;
                     }
                 };
-                let mut verified = HashMap::new();
-                for (key, count) in rows {
-                    if count == 0 {
+                let mut known = HashMap::new();
+                for (key, uses) in order {
+                    if uses == 0 {
                         break;
                     }
-                    match read_recipe(&dir, &key, &mut verified) {
+                    match read_recipe(&folder, &key, &mut known) {
                         Ok(p) => {
-                            let entry = register(Arc::new(p));
-                            entry.stored.store(true, Ordering::Relaxed);
+                            let entry = remember(Arc::new(p));
+                            entry.saved.store(true, Ordering::Relaxed);
                             super::make::replay(&entry.pipeline);
                             RESTORED.fetch_add(1, Ordering::Relaxed);
                         }
@@ -1226,11 +1231,11 @@ pub(super) fn start_warmup() {
 }
 
 fn save_warm(cache: &Path) -> io::Result<()> {
-    let entries: Vec<_> = catalog()
+    let entries: Vec<_> = shelf()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .values()
-        .filter(|e| e.calls.load(Ordering::Relaxed) != 0)
+        .filter(|entry| entry.uses.load(Ordering::Relaxed) != 0)
         .cloned()
         .collect();
     if entries.is_empty() {
@@ -1239,40 +1244,40 @@ fn save_warm(cache: &Path) -> io::Result<()> {
     save_entries(&cache.join(RECIPE_DIR), entries)
 }
 
-fn save_entries(dir: &Path, entries: Vec<Arc<WarmEntry>>) -> io::Result<()> {
+fn save_entries(dir: &Path, entries: Vec<Arc<Saved>>) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let prior = match ranking(dir) {
+    let previous = match ranking(dir) {
         Err(e) if e.kind() == io::ErrorKind::InvalidData => Vec::new(),
         result => result?,
     };
-    // An entry unseen this run remains available behind every observed one.
-    let mut rows: HashMap<_, _> = prior.into_iter().map(|(key, _)| (key, 0)).collect();
-    let mut shaders = HashSet::new();
+    // Keys absent this run stay behind the ones we have just observed.
+    let mut rows: HashMap<_, _> = previous.into_iter().map(|(key, _)| (key, 0)).collect();
+    let mut seen = HashSet::new();
     for entry in entries {
         let p = &entry.pipeline;
-        if !entry.stored.load(Ordering::Relaxed) {
+        if !entry.saved.load(Ordering::Relaxed) {
             if p.shaders.is_empty() {
                 continue;
             }
-            match write_recipe(dir, p, &mut shaders) {
+            match write_recipe(dir, p, &mut seen) {
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
                 result => result?,
             }
-            entry.stored.store(true, Ordering::Relaxed);
+            entry.saved.store(true, Ordering::Relaxed);
         }
-        rows.insert(p.key.clone(), entry.calls.load(Ordering::Relaxed));
+        rows.insert(p.key.clone(), entry.uses.load(Ordering::Relaxed));
     }
     use std::fmt::Write;
-    let mut out = String::new();
-    for (key, count) in rank(rows) {
-        writeln!(out, "{count} {key}").unwrap();
+    let mut order = String::new();
+    for (key, uses) in rank(rows) {
+        writeln!(order, "{uses} {key}").unwrap();
     }
-    publish(&dir.join(ORDER_FILE), out.as_bytes())
+    publish(&dir.join(ORDER_FILE), order.as_bytes())
 }
 
 fn report_warmup() {
     use super::make::{REPLAY_LATE, REPLAY_READY, STANDIN_HITS, STANDIN_MISSES};
-    let counts = [
+    let now = [
         &RESTORED,
         &UNREADABLE,
         &REPLAY_READY,
@@ -1280,32 +1285,26 @@ fn report_warmup() {
         &STANDIN_HITS,
         &STANDIN_MISSES,
     ]
-    .map(|n| n.load(Ordering::Relaxed));
-    if counts == [0; 6] {
+    .map(|counter| counter.load(Ordering::Relaxed));
+    if now == [0; 6] {
         return;
     }
-    static LAST: Mutex<[u64; 6]> = Mutex::new([0; 6]);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if *last != counts {
-        *last = counts;
-        let [
-            restored,
-            unreadable,
-            ready_at_first_use,
-            late_at_first_use,
-            standin_hits,
-            standin_misses,
-        ] = counts;
-        tracing::info!(
-            restored,
-            unreadable,
-            ready_at_first_use,
-            late_at_first_use,
-            standin_hits,
-            standin_misses,
-            "pipeline warm-up and stand-in lookups"
-        );
+    static PREVIOUS: Mutex<[u64; 6]> = Mutex::new([0; 6]);
+    let mut previous = PREVIOUS.lock().unwrap_or_else(|e| e.into_inner());
+    if *previous == now {
+        return;
     }
+    *previous = now;
+    let [restored, unreadable, ready, late, borrowed, refused] = now;
+    tracing::info!(
+        restored,
+        unreadable,
+        ready_at_first_use = ready,
+        late_at_first_use = late,
+        standin_hits = borrowed,
+        standin_misses = refused,
+        "pipeline warm-up and stand-in lookups"
+    );
 }
 
 #[cfg(test)]
@@ -1313,132 +1312,118 @@ mod tests {
     use super::*;
 
     #[test]
-    fn startup_order_uses_frequency_and_ignores_invalid_cache_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let (a, b, c) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
-        std::fs::write(
-            dir.path().join(ORDER_FILE),
-            format!(
-                "2 {b}\n80 {c}\n2 {a}\n50 ../wrong\n1 {}\nbad {a}",
-                "x".repeat(32)
-            ),
-        )
-        .unwrap();
-        assert_eq!(ranking(dir.path()).unwrap(), vec![(c, 80), (a, 2), (b, 2)]);
+    fn order_file_sorting_uses_counts_and_rejects_bad_keys() {
+        let folder = tempfile::tempdir().unwrap();
+        let low = "a".repeat(32);
+        let tie = "b".repeat(32);
+        let high = "c".repeat(32);
+        let rows = format!(
+            "2 {tie}\n80 {high}\n2 {low}\n50 ../wrong\n1 {}\nbad {low}\n7 {low} trailing",
+            "x".repeat(32)
+        );
+        std::fs::write(folder.path().join(ORDER_FILE), rows).unwrap();
+        assert_eq!(ranking(folder.path()).unwrap(), [(high, 80), (low, 2), (tie, 2)]);
+        assert!(ranking(folder.path()).unwrap().iter().all(|(key, _)| usable_key(key)));
     }
 
     #[test]
-    fn replay_and_title_creation_share_one_build_in_either_order() {
-        for (replay_first, source) in [
-            (true, b"synthetic replay first".as_slice()),
-            (false, b"synthetic title first"),
-        ] {
-            let s = super::super::shader("compute", source);
-            let make = || Arc::new(Pending::new(vec![s.clone()], None));
-            let (title, replay) = (make(), make());
-            let (binding, canonical) = if replay_first {
-                let canonical = shared(replay.clone());
-                let binding = usage(&title);
-                assert!(Arc::ptr_eq(binding.shared.as_ref().unwrap(), &replay));
-                (binding, canonical)
+    fn either_arrival_order_shares_one_build_and_its_counter() {
+        for restored_first in [true, false] {
+            let source: &[u8] = if restored_first { b"saved before the title" } else { b"title before the save" };
+            let shader = super::super::shader("compute", source);
+            let new = || Arc::new(Pending::new(vec![shader.clone()], None));
+            let live = new();
+            let saved = new();
+            let (entry, owner) = if restored_first {
+                let owner = canonical(saved.clone());
+                let entry = binding(&live);
+                assert!(Arc::ptr_eq(entry.shared.as_ref().unwrap(), &saved));
+                (entry, owner)
             } else {
-                let binding = usage(&title);
-                let canonical = shared(replay.clone());
-                assert!(binding.shared.is_none());
-                assert!(Arc::ptr_eq(&canonical, &title));
-                (binding, canonical)
+                let entry = binding(&live);
+                let owner = canonical(saved);
+                assert!(entry.shared.is_none());
+                assert!(Arc::ptr_eq(&owner, &live));
+                (entry, owner)
             };
-            binding.calls.fetch_add(2, Ordering::Relaxed);
-            assert_eq!(usage(&canonical).calls.load(Ordering::Relaxed), 2);
+            entry.uses.fetch_add(2, Ordering::Relaxed);
+            assert_eq!(binding(&owner).uses.load(Ordering::Relaxed), 2);
         }
     }
 
     #[test]
-    fn warm_save_replays_the_last_runs_frequent_inputs_first() {
+    fn saving_keeps_old_keys_but_ranks_this_runs_lookups_first() {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path();
-        let entry = |source: &[u8], calls| {
-            Arc::new(WarmEntry {
-                pipeline: Arc::new(Pending::new(
-                    vec![super::super::shader("compute", source)],
-                    None,
-                )),
-                calls: Arc::new(AtomicU64::new(calls)),
-                stored: AtomicBool::new(false),
+        let entry = |source: &[u8], count| {
+            let shader = super::super::shader("compute", source);
+            Arc::new(Saved {
+                pipeline: Arc::new(Pending::new(vec![shader], None)),
+                uses: Arc::new(AtomicU64::new(count)),
+                saved: AtomicBool::new(false),
             })
         };
-        let hot = entry(b"synthetic frequently used compute", 240);
-        let cold = entry(b"synthetic rarely used compute", 3);
-        save_entries(dir, vec![cold.clone(), hot.clone()]).unwrap();
-        let rows = ranking(dir).unwrap();
-        assert_eq!(
-            rows,
-            [
-                (hot.pipeline.key.clone(), 240),
-                (cold.pipeline.key.clone(), 3)
-            ]
-        );
-        let mut verified = HashMap::new();
-        for (key, _) in rows {
-            assert_eq!(read_recipe(dir, &key, &mut verified).unwrap().key, key);
+        let busy = entry(b"often requested compute", 240);
+        let quiet = entry(b"seldom requested compute", 3);
+        save_entries(dir, vec![quiet.clone(), busy.clone()]).unwrap();
+        let first = ranking(dir).unwrap();
+        assert_eq!(first, [(busy.pipeline.key.clone(), 240), (quiet.pipeline.key.clone(), 3)]);
+        let mut cache = HashMap::new();
+        for (key, _) in &first {
+            assert_eq!(read_recipe(dir, key, &mut cache).unwrap().key, *key);
         }
-        cold.calls.store(5, Ordering::Relaxed);
-        save_entries(dir, vec![cold.clone()]).unwrap();
-        assert_eq!(
-            ranking(dir).unwrap(),
-            [
-                (cold.pipeline.key.clone(), 5),
-                (hot.pipeline.key.clone(), 0)
-            ]
-        );
+        quiet.uses.store(5, Ordering::Relaxed);
+        save_entries(dir, vec![quiet.clone()]).unwrap();
+        assert_eq!(ranking(dir).unwrap(), [(quiet.pipeline.key.clone(), 5), (busy.pipeline.key.clone(), 0)]);
     }
 
     #[test]
-    fn recipes_restore_shader_inputs_and_reject_incomplete_saves() {
-        let dir = tempfile::tempdir().unwrap();
-        // Construct outside the intern table so the reader must open and
-        // verify the shader file, just as a fresh process does.
-        let source = b"synthetic pipeline recipe vertex";
-        let hash = blake3::hash(source);
+    fn a_recipe_needs_its_shader_bytes_and_its_checksum() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        // Build outside the intern table, so the reader must open the saved
+        // container as a fresh process would.
+        let container: &[u8] = b"synthetic vertex container for a recipe";
+        let digest = blake3::hash(container);
         let shader = Arc::new(super::super::Shader {
             stage: "vertex",
-            container: source.to_vec(),
-            hash: hash.to_hex()[..16].to_owned(),
+            container: container.to_vec(),
+            hash: digest.to_hex()[..16].to_owned(),
             ambient: None,
             program: None,
             stock: OnceLock::new(),
             translated: OnceLock::new(),
         });
         let p = Pending::new(vec![shader], Some(Box::default()));
-        write_recipe(dir.path(), &p, &mut HashSet::new()).unwrap();
-        let file = dir.path().join(hash.to_hex().as_str());
-        std::fs::write(&file, b"damaged").unwrap();
-        let mut verified = HashMap::new();
-        assert!(read_recipe(dir.path(), &p.key, &mut verified).is_err());
-        std::fs::write(file, source).unwrap();
-        let restored = read_recipe(dir.path(), &p.key, &mut verified).unwrap();
-        assert_eq!(restored.shaders[0].container, source);
-        assert_eq!(p.key, restored.key);
-        let file = dir.path().join(&p.key);
-        let bytes = std::fs::read(&file).unwrap();
-        std::fs::write(file, &bytes[..bytes.len() - 1]).unwrap();
-        assert!(read_recipe(dir.path(), &p.key, &mut verified).is_err());
+        write_recipe(dir, &p, &mut HashSet::new()).unwrap();
+        let container_path = dir.join(digest.to_hex().as_str());
+        let mut known = HashMap::new();
+        std::fs::write(&container_path, b"damaged").unwrap();
+        assert!(read_recipe(dir, &p.key, &mut known).is_err());
+        std::fs::write(&container_path, container).unwrap();
+        let restored = read_recipe(dir, &p.key, &mut known).unwrap();
+        assert_eq!(restored.shaders[0].container, container);
+        assert_eq!(restored.key, p.key);
+        let recipe_path = dir.join(&p.key);
+        let bytes = std::fs::read(&recipe_path).unwrap();
+        std::fs::write(&recipe_path, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(read_recipe(dir, &p.key, &mut known).is_err());
     }
 
-    /// A fresh process has its own driver, worker pool and cache directory.
-    /// Its first, unrelated creation must suffice to build the saved pipeline.
+    /// A fresh process has a new driver, worker pool and cache directory.
+    /// Its first, unrelated creation must be enough to build the saved object.
     #[test]
-    fn startup_builds_the_saved_pipeline_before_its_title_object_exists() {
-        const CHILD: &str = "VICTORY_TEST_PIPELINE_RESTART_DIR";
-        const SOURCE: &[u8] = b"synthetic restart compute stage";
-        let shader = super::super::shader("compute", SOURCE);
-        if let Some(dir) = std::env::var_os(CHILD) {
+    fn a_saved_pipeline_builds_at_start_before_its_title_object_exists() {
+        const CHILD_DIR: &str = "VICTORY_TEST_PIPELINE_RESTART_DIR";
+        const BYTES: &[u8] = b"synthetic restart compute stage";
+        let shader = super::super::shader("compute", BYTES);
+
+        if let Some(folder) = std::env::var_os(CHILD_DIR) {
             use super::super::make;
             use std::time::{Duration, Instant};
             use windows::core::s;
 
-            let has_device = crate::host::host().is_some();
-            if has_device {
+            if crate::host::host().is_some() {
                 let dxil = crate::host::compile(
                     "[numthreads(1,1,1)] void main() {}",
                     s!("main"),
@@ -1456,66 +1441,58 @@ mod tests {
                     samplers: vec![],
                     static_samplers: vec![],
                 };
-                assert!(
-                    shader
-                        .translated
-                        .set(Some(super::super::Translated {
-                            host,
-                            threads: None,
-                            used: vec![],
-                            tables: crate::draw::TablePlan::new(&[], &[]),
-                            stores: false,
-                            stores_by_address: false,
-                            picks: Default::default(),
-                        }))
-                        .is_ok()
-                );
+                let translated = super::super::Translated {
+                    host,
+                    threads: None,
+                    used: vec![],
+                    tables: crate::draw::TablePlan::new(&[], &[]),
+                    stores: false,
+                    stores_by_address: false,
+                    picks: Default::default(),
+                };
+                assert!(shader.translated.set(Some(translated)).is_ok());
             }
-            use_pipeline_cache(dir.into());
+            use_pipeline_cache(folder.into());
             make::early(Arc::new(Pending::new(Vec::new(), None)));
-            let title = || Arc::new(Pending::new(vec![shader.clone()], None));
+            let fresh = || Arc::new(Pending::new(vec![shader.clone()], None));
             let enabled = std::env::var_os("VICTORY_PIPELINE_WARMUP").is_some_and(|v| v == "1");
             assert_eq!(warm_enabled(), enabled);
             if !enabled {
-                assert!(replayed(&title()).is_none());
+                assert!(from_recipe(&fresh()).is_none());
                 return;
             }
-            let deadline = Instant::now() + Duration::from_secs(20);
+            let until = Instant::now() + Duration::from_secs(20);
             while RESTORED.load(Ordering::Relaxed) == 0 || make::waiting() != 0 {
-                assert!(
-                    Instant::now() < deadline,
-                    "saved pipeline did not finish during startup"
-                );
+                assert!(Instant::now() < until, "saved pipeline did not finish during startup");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            let title = title();
-            let restored = replayed(&title).expect("built before the title asked");
-            let live = make::early(title);
-            assert!(Arc::ptr_eq(&restored, &live));
-            if has_device {
+            let from_shelf = from_recipe(&fresh()).expect("built before the title asked");
+            let live = make::early(fresh());
+            assert!(Arc::ptr_eq(&from_shelf, &live));
+            if crate::host::host().is_some() {
                 assert!(make::ready(&live).is_some());
             }
             return;
         }
 
         let folder = tempfile::tempdir().unwrap();
-        let entry = Arc::new(WarmEntry {
+        let record = Arc::new(Saved {
             pipeline: Arc::new(Pending::new(vec![shader], None)),
-            calls: Arc::new(AtomicU64::new(10)),
-            stored: AtomicBool::new(false),
+            uses: Arc::new(AtomicU64::new(10)),
+            saved: AtomicBool::new(false),
         });
-        save_entries(&folder.path().join(RECIPE_DIR), vec![entry]).unwrap();
-        let test = "pipeline::library::tests::startup_builds_the_saved_pipeline_before_its_title_object_exists";
-        for switch in ["0", "1"] {
+        save_entries(&folder.path().join(RECIPE_DIR), vec![record]).unwrap();
+        let case = "pipeline::library::tests::a_saved_pipeline_builds_at_start_before_its_title_object_exists";
+        for value in ["0", "1"] {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", test, "--nocapture"])
-                .env(CHILD, folder.path())
-                .env("VICTORY_PIPELINE_WARMUP", switch)
+                .args(["--exact", case, "--nocapture"])
+                .env(CHILD_DIR, folder.path())
+                .env("VICTORY_PIPELINE_WARMUP", value)
                 .output()
                 .unwrap();
             assert!(
                 child.status.success(),
-                "restart with warm-up {switch}: {} {}",
+                "restart with warm-up {value}: {} {}",
                 String::from_utf8_lossy(&child.stdout),
                 String::from_utf8_lossy(&child.stderr)
             );
