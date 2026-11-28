@@ -7,6 +7,8 @@
 
 // `VICTORY_E5_TARGETS`.
 mod e5;
+#[cfg(windows)]
+mod held_alias;
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ffi::c_void;
@@ -1498,7 +1500,7 @@ static TARGETS_AT: std::sync::Mutex<std::collections::BTreeMap<u64, usize>> =
 /// `VICTORY_ALIAS_COPY=0`: none is found, as before; `=1`: only textures
 /// of one level and one layer, as at first.
 #[cfg(windows)]
-pub(crate) fn alias_of(this: This) -> Option<This> {
+pub(crate) fn alias_of(this: This) -> Option<held_alias::Held> {
     use std::sync::atomic::Ordering::Relaxed;
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if this.is_null()
@@ -1559,7 +1561,9 @@ pub(crate) fn alias_of(this: This) -> Option<This> {
             );
         }
     }
-    same.then_some(other)
+    // Pinned under the lock: once it is let go, the title can drop its
+    // last reference before the caller records the alias copy.
+    same.then(|| held_alias::Held::pin(other)).flatten()
 }
 
 /// Says (once per kind of pair, at most 64 lines) that the texture the
