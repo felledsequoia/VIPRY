@@ -33,6 +33,7 @@ pub(crate) mod card_cpu;
 use card_cpu::{CardCpu, Sides};
 // The title's bytes under flights' writes, compared and put in in one pass.
 mod small_bar;
+mod pending_fast;
 mod take_batch;
 mod shared_lookups;
 mod window_reuse;
@@ -71,6 +72,8 @@ pub(crate) struct Shadow {
     /// Ranges shaders of a submission not yet copied back may be writing:
     /// title memory there is older than the copy.
     pending: Mutex<Vec<(usize, usize)>>,
+    /// Atomic mirror of `!pending.is_empty()` for `VICTORY_PENDING_FAST=1`.
+    has_pending: std::sync::atomic::AtomicBool,
     /// With [`relay`]: how many submissions not yet copied back declared
     /// each range of `pending` ([`Flights`]). Locked inside `pending`'s
     /// lock.
@@ -3690,6 +3693,7 @@ impl Shadow {
             watched: AtomicU8::new(0),
             checked_seq: crate::watch::journal_seq::Stamp::new(),
             pending: Mutex::default(),
+            has_pending: std::sync::atomic::AtomicBool::new(false),
             flights: Mutex::default(),
             before: Mutex::default(),
             merging: RwLock::default(),
@@ -3812,6 +3816,7 @@ impl Shadow {
         // lists).
         if self.card.is_some() {
             pending.push(range);
+            self.has_pending.store(true, Ordering::Release);
             return;
         }
         // The parts no declared range holds yet: their bytes are taken now,
@@ -3836,6 +3841,7 @@ impl Shadow {
             parts = rest;
         }
         pending.push(range);
+        self.has_pending.store(true, Ordering::Release);
         let taken: usize = parts.iter().map(|&(from, to)| to.saturating_sub(from)).sum();
         BACK_CLASS[usize::from(!self.window)].fetch_add(taken as u64, Ordering::Relaxed);
         let total = self.len as usize;
@@ -4125,6 +4131,7 @@ impl Shadow {
         } else {
             pending.retain(|r| !ranges.contains(r));
         }
+        self.has_pending.store(!pending.is_empty(), Ordering::Release);
         if !pending.is_empty() || self.card.is_some() {
             return;
         }
@@ -4182,12 +4189,18 @@ impl Shadow {
     /// Whether shaders of a submission not yet copied back may be writing
     /// the copy.
     pub(crate) fn writes_pending(&self) -> bool {
+        if pending_fast::none_pending(&self.has_pending) {
+            return false;
+        }
         !self.pending.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
     /// Whether one of those submissions may be writing in title memory
     /// `[from, to)`.
     pub(crate) fn writes_pending_in(&self, from: usize, to: usize) -> bool {
+        if pending_fast::none_pending(&self.has_pending) {
+            return false;
+        }
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, e)| a < to && e > from)
     }
 
@@ -4517,6 +4530,27 @@ impl Shadow {
             return 0;
         }
         crate::watch::writer_census::note_refresh(from, to, crate::watch::writer_census::CopyKind::Buffer);
+        if pending_fast::on() {
+            if !self.has_pending.load(Ordering::Acquire) {
+                return self.update_free(from, to);
+            }
+            return pending_fast::with_busy(&self.pending, from, to, |busy| {
+                if busy.is_empty() {
+                    return self.update_free(from, to);
+                }
+                let (mut at, mut bytes) = (from, 0);
+                for &(a, e) in busy {
+                    if a > at {
+                        bytes += self.update_free(at, a);
+                    }
+                    at = at.max(e);
+                }
+                if at < to {
+                    bytes += self.update_free(at, to);
+                }
+                bytes
+            });
+        }
         let mut busy: Vec<(usize, usize)> = self
             .pending
             .lock()
@@ -4600,7 +4634,9 @@ impl Shadow {
             return false;
         }
         // Around ranges shaders are writing the refresh asks gap by gap.
-        if self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, e)| a < to && e > from) {
+        if !pending_fast::none_pending(&self.has_pending)
+            && self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, e)| a < to && e > from)
+        {
             return false;
         }
         let seq_on = crate::watch::journal_seq::on();
