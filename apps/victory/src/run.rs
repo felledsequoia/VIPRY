@@ -295,11 +295,19 @@ pub fn run(
             victory_loader::watchdog::quiet(image.base(), size);
         }
     }
+    // Layer 1, descriptors (VICTORY_LAYER_DESCRIPTORS, on unless 0): the title's
+    // descriptor functions tell the layer which records they wrote. All of its sites'
+    // bytes are checked first; if any differs, nothing is patched. When it is installed,
+    // renderer port #2 (which tells the same thing from other sites) is left out.
+    #[cfg(windows)]
+    if execute {
+        victory_rhi::install_hooks(image.base(), image.info().size_of_image as usize);
+    }
     // Renderer port #2 (VICTORY_PORT_DESCRIPTORS=1): the title's stores of
     // descriptor records tell the layer their slots. Each site's bytes are
     // checked first; a site that differs is left alone.
     #[cfg(windows)]
-    if execute && victory_hle::port_descriptors::on() {
+    if execute && victory_hle::port_descriptors::on() && !victory_rhi::layer_descriptors::installed() {
         use victory_loader::descriptor_sites::{Hooked, SITES, apply};
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, nothing of it has run yet, and the

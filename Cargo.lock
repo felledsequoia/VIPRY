@@ -660,6 +660,7 @@ dependencies = [
  "victory-hle",
  "victory-loader",
  "victory-pe",
+ "victory-rhi",
  "victory-shader",
  "walkdir",
 ]
@@ -753,6 +754,13 @@ dependencies = [
  "tempfile",
  "tracing",
  "victory-core",
+]
+
+[[package]]
+name = "victory-rhi"
+version = "0.1.0"
+dependencies = [
+ "victory-gpu",
 ]
 
 [[package]]
