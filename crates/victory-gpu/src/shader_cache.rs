@@ -146,6 +146,11 @@ fn build() -> [u8; 32] {
             // Which draws ask for a masked twin; a cached plain translation
             // must not hide the switch.
             "VICTORY_SAMPLE_MASK",
+            // The water's two switches pick the form too: a cache made with
+            // them otherwise served its translations to a run without, and
+            // the other way.
+            "VICTORY_LOOPS_WAVE",
+            "VICTORY_LDS_FIRST_INIT",
         ] {
             // Only a switch that is set: a name added to this list for a new
             // switch, left unset, keeps every translation cached before it
