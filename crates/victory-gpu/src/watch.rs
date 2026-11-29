@@ -43,6 +43,8 @@ mod range_lock;
 mod fault_first;
 // `VICTORY_FAULT_RETRY`.
 mod fault_retry;
+// `VICTORY_UNSEEN_ALIAS`.
+mod unseen_alias;
 // `VICTORY_COMMIT_MEMO`.
 pub(crate) mod journal_seq;
 pub(crate) mod read_journal;
@@ -2994,7 +2996,7 @@ pub fn writing(at: usize, len: usize) {
         let _ = opened;
     }
     // A placed texture there changes with no descriptor written.
-    crate::descriptor::host::remapped(at, len);
+    unseen_alias::written_unseen(at, len);
 }
 
 /// The kernel writes title memory `[at, at + len)` until what this returns
@@ -3026,7 +3028,7 @@ pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
             g.kernel.push((first, last));
         }
     }
-    crate::descriptor::host::remapped(at, len);
+    unseen_alias::written_unseen(at, len);
     KernelWrite(first, if len == 0 { first } else { last })
 }
 
