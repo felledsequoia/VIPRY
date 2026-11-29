@@ -83,7 +83,8 @@ fn pairing_changes_only_the_width_the_host_refuses() {
     let native = program(0xBF88_0000);
     let p = ir::build(&native.code, native.wave64, native.vgprs).unwrap();
     let shaped = structure::structure(&p).unwrap();
-    let container = crate::Container::parse(&super::super::container::build(&[])).unwrap();
+    let bytes = super::super::container::build(&[]);
+    let container = crate::Container::parse(&bytes).unwrap();
     let resources = resource::track(&p, &native.layout, native.stage, Some(&shaped)).unwrap();
     let io = io::raise(&p, &native).unwrap();
     let emit = |width, on| {
