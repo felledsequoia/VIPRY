@@ -19,6 +19,7 @@ pub(crate) mod ahead;
 mod delta;
 pub(crate) mod look_cadence;
 pub(crate) mod mapped_cache;
+mod plane_same;
 pub(crate) mod slot_delta;
 pub(crate) mod stage_why;
 pub(crate) mod twin_skip;
@@ -172,6 +173,9 @@ struct Last {
     /// threads ([`Staging::refresh_soon`]) leave a buffer that was tried:
     /// the submission came first, and its copy may be in flight.
     tried: bool,
+    /// What the last asking of a CPU-written linear plane found
+    /// (`VICTORY_PLANE_SAME=1`; [`plane_same`]).
+    plane: plane_same::State,
 }
 
 /// Frames a guarded texture is hashed at every check from its first check,
@@ -974,6 +978,19 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         let footprint = staging.footprints[0].Footprint;
         let pitch = footprint.RowPitch as usize;
         let bytes = pitch * staging.rows[0] as usize;
+        // FoxHound v0.8: a plane whose bytes a list last uploaded are still
+        // the same need no new upload buffer (`VICTORY_PLANE_SAME=1`).
+        if plane_same::on()
+            && staging.uploaded.load(Relaxed)
+            && plane_same::unchanged(
+                &mut staging.last.lock().unwrap_or_else(|e| e.into_inner()).plane,
+                at,
+                len,
+            )
+        {
+            plane_same::skipped(bytes as u64);
+            return;
+        }
         let plane = staging.clone();
         let Some(source) = list.plane_upload(bytes as u64, (at, len), move |dst| {
             fill_plane(&plane.layout, at, len, dst, bytes, pitch);
