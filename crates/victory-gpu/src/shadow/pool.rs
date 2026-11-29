@@ -25,9 +25,9 @@ use std::sync::{Mutex, OnceLock};
 const MIN_CLASS: usize = 64 << 10;
 const DEFAULT_MB: usize = 512;
 
-/// Whether the shared pool is on.
+/// Whether the shared pool is on: unless `VICTORY_SHADOW_POOL=0`.
 pub(crate) fn on() -> bool {
-    crate::asked_for!("VICTORY_SHADOW_POOL")
+    crate::toggled!("VICTORY_SHADOW_POOL")
 }
 
 /// The configured budget in bytes.
