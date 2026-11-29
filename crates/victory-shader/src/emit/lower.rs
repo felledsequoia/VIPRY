@@ -39,6 +39,9 @@ pub(super) mod zero_mask;
 mod nan_scrub;
 use nan_scrub::nan_scrub;
 mod hdr_clamp;
+mod null_view_size;
+#[cfg(test)]
+pub(super) use null_view_size::TEST_NULL_VIEW_SIZE;
 use hdr_clamp::hdr_clamp;
 #[cfg(test)]
 pub(super) use nan_scrub::{TEST_SCRUB, TEST_SCRUB_INF};
@@ -7307,7 +7310,7 @@ impl<'a> Lower<'a> {
                     _ => (field(self, 1), field(self, 2)),
                 };
                 let levels = if uav { one } else { field(self, 3) };
-                let less = |l: &mut Self, x: V| l.s.m.bin(c, Bin::Sub, x, one);
+                let less = |l: &mut Self, x: V| l.count_less_one(x, one);
                 let (w, height, depth, levels) = (
                     less(self, w),
                     less(self, height),
