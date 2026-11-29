@@ -7,11 +7,11 @@
 //! their per-buffer `MakeResident` and mapping-fence waits are skipped. With
 //! the switch off, every path in `host.rs` is unchanged.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
-use super::{Chunk, Host, Spare, host, keep_freed};
+use super::{Chunk, Host, Spare, keep_freed};
 
 /// Upload buffers (`D3D12_HEAP_TYPE_UPLOAD`) no list holds now.
 static UPLOAD_SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());

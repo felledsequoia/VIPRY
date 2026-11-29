@@ -2776,7 +2776,7 @@ fn typed_stores_of_some_channels_write_zero_to_the_rest() {
         let mut body = s_load_dwordx4_off(8, 4, 0).to_vec();
         body.extend(setup);
         body.extend_from_slice(&mubuf_idxen(op, 2, 0, 8));
-        let shader = build_table_typed_cs(&body, used());
+        let shader = build_table_typed_cs(&body, used()).expect("lower");
         for (backend, warp) in [("hardware", false), ("warp", true)] {
             let Ok(host) = Host::new(warp) else { continue };
             let (root, pso) = host

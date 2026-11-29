@@ -6,7 +6,7 @@
 //! awake until preparing ends, so each of the submission's passes finds them
 //! awake instead of waking them again for every pass.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use std::time::Instant;
 

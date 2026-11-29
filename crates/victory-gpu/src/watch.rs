@@ -381,6 +381,7 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
             ask_noreset::reset_found(&found[..count]);
             found[..count].to_vec()
         };
+        #[cfg(feature = "diagnostics")]
         let count = found.len();
         #[cfg(feature = "diagnostics")]
         {

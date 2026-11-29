@@ -8,7 +8,7 @@ use std::ffi::{c_char, c_void};
 
 use super::xasync::{self, AsyncBlock};
 use super::xgameruntime::{
-    Guid, HRESULT, Interface, Methods, Object, add_ref, missing, put, text, token, with_spare,
+    Guid, HRESULT, Interface, Methods, Object, add_ref, missing, put, text, token,
 };
 
 pub const PROVIDER: Guid = Guid::new(

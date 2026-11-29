@@ -465,11 +465,11 @@ mod tests {
     fn written_finds_its_heap_and_counts_the_rest() {
         let notes = Notes::leak(0x4000_0000, 32, 1000);
         assert!(register(0x4000_0000, 0x4000_0000 + 32 * 1000, notes));
-        written(0x4000_0000 + 64, 32);
-        written(0x5000_0000, 32);
+        written_at(0, 0x4000_0000 + 64, 32);
+        written_at(0, 0x5000_0000, 32);
         assert_eq!(notes.hook.take(), vec![2]);
         unregister(0x4000_0000);
-        written(0x4000_0000 + 64, 32);
+        written_at(0, 0x4000_0000 + 64, 32);
         assert!(notes.hook.take().is_empty());
     }
 
