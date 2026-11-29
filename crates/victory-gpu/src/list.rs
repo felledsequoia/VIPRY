@@ -26,6 +26,11 @@ mod barrier_need;
 mod smart_barriers;
 #[cfg(windows)]
 pub(crate) mod thin;
+#[cfg(windows)]
+mod idle_trim;
+
+#[cfg(windows)]
+pub(crate) use idle_trim::trimmed as trimmed_lists;
 mod sample_mask;
 
 const ALLOCATOR_IIDS: [Iid; 4] = [
@@ -287,10 +292,10 @@ impl Detached {
     }
 }
 
-/// A host list that has run and waits to be used again, and the bytes of
-/// upload memory it keeps.
+/// A host list that has run and waits to be used again, the bytes of
+/// upload memory it keeps, and when it was put there ([`idle_trim`]).
 #[cfg(windows)]
-struct Idle(crate::host::HostList, u64);
+struct Idle(crate::host::HostList, u64, u64);
 
 // SAFETY: D3D12 objects are free-threaded, and an idle list is touched by
 // nobody until it is taken out again.
@@ -339,13 +344,13 @@ fn fresh_list() -> Option<crate::host::HostList> {
     let idle = {
         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
         let taken = idle.0.pop();
-        if let Some(Idle(_, bytes)) = &taken {
+        if let Some(Idle(_, bytes, _)) = &taken {
             idle.1 -= bytes;
         }
         taken
     };
     match idle {
-        Some(Idle(list, _)) => Some(list),
+        Some(Idle(list, _, _)) => Some(list),
         None => crate::host::host().and_then(|h| h.new_list().ok()),
     }
 }
@@ -372,8 +377,20 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         let bytes = host.scratch_kept();
         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
         if idle.0.len() < idle_most::most().0 && idle.1 + bytes <= idle_most::most().1 {
-            idle.0.push(Idle(host, bytes));
+            let now = crate::host::now_ms();
+            idle.0.push(Idle(host, bytes, now));
             idle.1 += bytes;
+            // With `VICTORY_LIST_POOL_IDLE_S` / `VICTORY_ALLOCATOR_TRIM=1`:
+            // lists nobody took for that long are destroyed (their
+            // submissions have run, as every idle list's).
+            if let Some(secs) = idle_trim::seconds() {
+                let n = idle_trim::stale(idle.0.iter().map(|i| i.2), now, secs * 1000);
+                let gone: Vec<Idle> = idle.0.drain(..n).collect();
+                idle.1 -= gone.iter().map(|i| i.1).sum::<u64>();
+                idle_trim::counted(n);
+                drop(idle);
+                drop(gone);
+            }
         }
     }
 }

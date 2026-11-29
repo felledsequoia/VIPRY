@@ -79,8 +79,9 @@ pub(super) fn refresh(allocator: &mut ID3D12CommandAllocator, made: &mut u64) ->
 pub(super) fn log() {
     if let Some(secs) = seconds() {
         tracing::info!(
-            "host command allocators taken anew at a reset once {secs} s old (VICTORY_ALLOCATOR_TRIM): {} since the start",
-            REPLACED.load(Ordering::Relaxed)
+            "host command allocators taken anew at a reset once {secs} s old (VICTORY_ALLOCATOR_TRIM): {} since the start, {} idle lists let go",
+            REPLACED.load(Ordering::Relaxed),
+            crate::list::trimmed_lists()
         );
     }
 }
