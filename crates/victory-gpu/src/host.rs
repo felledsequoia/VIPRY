@@ -1310,6 +1310,8 @@ pub(crate) struct HostList {
     /// depends on ([`HostList::changed_something`]); no two lists have the
     /// same.
     epoch: std::sync::atomic::AtomicU64,
+    /// As `epoch`, but not moved by what only concerns targets and depth textures (`crate::ro_epoch`).
+    ro_epoch: std::sync::atomic::AtomicU64,
     /// The title calls that may record into the list ([`HostList::title_call`]).
     title_calls: std::sync::atomic::AtomicU64,
     /// The run of indirect executions the list's last one belongs to
@@ -4520,6 +4522,7 @@ impl Host {
                 batch_args: Mutex::default(),
                 coming: Mutex::default(),
                 epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
+                ro_epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
                 title_calls: std::sync::atomic::AtomicU64::new(0),
                 indirect_run: Mutex::default(),
                 holding: std::sync::atomic::AtomicBool::new(false),
@@ -7090,6 +7093,21 @@ impl HostList {
     /// refreshed.
     pub(crate) fn changed_something(&self) {
         self.epoch.store(next_epoch(), Ordering::Relaxed);
+        self.ro_epoch.store(next_epoch(), Ordering::Relaxed);
+    }
+
+    /// As [`HostList::changed_something`], for a change that only concerns targets, depth textures and their
+    /// twins: by default it leaves the read-only epoch alone.
+    pub(crate) fn changed_rendering(&self) {
+        self.epoch.store(next_epoch(), Ordering::Relaxed);
+        if !crate::ro_epoch::on() {
+            self.ro_epoch.store(next_epoch(), Ordering::Relaxed);
+        }
+    }
+
+    /// See [`crate::ro_epoch`].
+    pub(crate) fn ro_epoch(&self) -> u64 {
+        self.ro_epoch.load(Ordering::Relaxed)
     }
 
     pub(crate) fn mark_gpu_work(&self) {
@@ -7190,14 +7208,23 @@ impl HostList {
         let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         match states.entry(std::sync::Arc::as_ptr(&copy) as usize) {
             std::collections::hash_map::Entry::Vacant(v) => {
+                let written = !crate::ro_epoch::unwritten(copy.flags());
                 v.insert((wanted, wanted, copy));
-                self.changed_something();
+                if written {
+                    self.changed_rendering();
+                } else {
+                    self.changed_something();
+                }
                 None
             }
             std::collections::hash_map::Entry::Occupied(mut o) => {
                 let before = std::mem::replace(&mut o.get_mut().1, wanted);
                 if before != wanted {
-                    self.changed_something();
+                    if crate::ro_epoch::unwritten(o.get().2.flags()) {
+                        self.changed_something();
+                    } else {
+                        self.changed_rendering();
+                    }
                 }
                 (before != wanted).then_some((texture, before))
             }
@@ -7210,7 +7237,11 @@ impl HostList {
     /// host copy (colour twins) and for the copies between the two.
     fn settle(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) {
         let wanted = legal_for(copy.flags(), wanted);
-        self.changed_something();
+        if crate::ro_epoch::unwritten(copy.flags()) {
+            self.changed_something();
+        } else {
+            self.changed_rendering();
+        }
         let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         let before = match states.entry(std::sync::Arc::as_ptr(copy) as usize) {
             std::collections::hash_map::Entry::Vacant(v) => {
@@ -7295,7 +7326,7 @@ impl HostList {
             (false, _) => {}
         }
         if was != (u.needs, u.behind, u.writing) || copy || colour {
-            self.changed_something();
+            self.changed_rendering();
         }
         // shortcut: the depth plane's twin is not drawn into the plane
         // here: the pass sets a pipeline and a target of ours, which a list
@@ -7436,7 +7467,7 @@ impl HostList {
         for u in twins.values_mut().filter(|u| u.writing) {
             u.writing = false;
             u.behind[0] = Some(true);
-            self.changed_something();
+            self.changed_rendering();
         }
     }
 

@@ -4795,7 +4795,15 @@ impl State {
                     let was = (listed.ready, listed.tabled);
                     if let Some(kind) = kind {
                         let tested = TESTED_DEPTH.get();
-                        if kind == ResourceType::Srv && listed.ready.0 == list.epoch() && listed.ready.1 == tested.0 {
+                        if kind == ResourceType::Srv
+                            && crate::ro_epoch::holds(
+                                listed.ready.0,
+                                list.epoch(),
+                                list.ro_epoch(),
+                                crate::ro_epoch::on() && listed.ready.0 == list.ro_epoch(),
+                            )
+                            && listed.ready.1 == tested.0
+                        {
                             if listed.ready.2 {
                                 TESTED_DEPTH.set((tested.0, true));
                             }
@@ -4806,7 +4814,8 @@ impl State {
                             let depth = TESTED_DEPTH.get().1;
                             TESTED_DEPTH.set((tested.0, tested.1 || depth));
                             if kind == ResourceType::Srv && !crate::residency::take_staging_deferred() {
-                                listed.ready = (list.epoch(), tested.0, depth);
+                                let ro = crate::ro_epoch::immutable(&view);
+                                listed.ready = (crate::ro_epoch::stamp(list.epoch(), list.ro_epoch(), ro), tested.0, depth);
                             }
                         }
                     }
