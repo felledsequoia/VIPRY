@@ -45,6 +45,9 @@ pub(crate) mod window_card_spare;
 pub(crate) mod under_fused;
 mod wc_skip;
 pub(crate) mod elide;
+mod gpu_ro;
+pub use gpu_ro::{title_memory_gpu_readonly, title_memory_gpu_writable};
+pub(crate) use gpu_ro::{freed as gpu_readonly_freed, has_from as has_gpu_readonly_from};
 use under_fused::{Compared, UNDER_NS, under_fused, under_ns};
 
 /// A title buffer's host copy.

@@ -131,7 +131,12 @@ pub extern "system" fn XMemVirtualAlloc(
     let placeholder = kind & PAGES_64K == PAGES_64K && kind & MEM_COMMIT == 0;
     if placeholder {
         if kind & MEM_REPLACE_PLACEHOLDER != 0 {
-            // Part of a placeholder the title split: it stays one.
+            // Part of a placeholder the title split: it stays one. Its GPU
+            // protection is still noted: the world's 174 MB buffer lies over
+            // parts the GPU only reads and parts it writes.
+            if !base.is_null() {
+                super::xmem_gpu_protection::note(base as usize, size, asked);
+            }
             return base;
         }
         protect = PAGE_NOACCESS;
@@ -212,6 +217,12 @@ pub extern "system" fn XMemVirtualAlloc(
     // makes a placeholder of it all the same.)
     if !at.is_null() && constrained && kind & MEM_COMMIT == 0 && flags & ADDRESS_32BIT != 0 {
         LOW_RESERVATIONS.lock().unwrap_or_else(|e| e.into_inner()).push((at as usize, size));
+    }
+    if !at.is_null() {
+        if kind & MEM_RESERVE != 0 {
+            super::xmem_gpu_protection::reserved(at as usize, size);
+        }
+        super::xmem_gpu_protection::note(at as usize, size, asked);
     }
     note_protection(asked, kind, flags, at as usize, size);
     at
@@ -2930,7 +2941,12 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
         super::title_used::BOOKS.virtual_freed(address as usize, size, kind);
     }
     // SAFETY: the title's own arguments.
-    unsafe { VirtualFree(address, size, kind) }
+    let ok = unsafe { VirtualFree(address, size, kind) };
+    // Joined placeholders are empty again: no GPU protection is left.
+    if ok != 0 && kind & MEM_COALESCE_PLACEHOLDERS != 0 {
+        super::xmem_gpu_protection::reserved(address as usize, size);
+    }
+    ok
 }
 
 /// The title's own `VirtualQuery`, while views are kept in the books alone

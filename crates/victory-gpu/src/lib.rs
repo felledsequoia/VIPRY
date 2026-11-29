@@ -199,6 +199,8 @@ pub use memory::{structure_copied, structure_extent, structure_extent_from};
 #[cfg(windows)]
 pub use shadow::title_memory_write_combined;
 #[cfg(windows)]
+pub use shadow::{title_memory_gpu_readonly, title_memory_gpu_writable};
+#[cfg(windows)]
 pub fn texture_memory_remapped(at: usize, len: usize) {
     descriptor::host::remapped(at, len);
 }

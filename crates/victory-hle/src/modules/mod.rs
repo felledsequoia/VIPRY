@@ -40,6 +40,7 @@ pub mod speech;
 pub mod storage;
 pub mod title_cores;
 pub(crate) mod title_used;
+mod xmem_gpu_protection;
 pub mod xasync;
 pub mod xg;
 #[cfg(windows)]
