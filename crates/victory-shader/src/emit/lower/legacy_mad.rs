@@ -20,7 +20,7 @@ pub(super) fn legacy_mad_on() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_LEGACY_MAD").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| std::env::var("VICTORY_LEGACY_MAD").map_or(true, |v| v.trim() != "0"))
 }
 
 #[cfg(test)]

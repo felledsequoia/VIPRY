@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::core::Interface;
 
 fn wanted_from(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.trim() == "1")
+    value.is_none_or(|v| v.trim() != "0")
 }
 
 /// Whether the switch is on (read once).
@@ -73,11 +73,10 @@ mod tests {
     use super::wanted_from;
 
     #[test]
-    fn only_one_turns_it_on() {
+    fn on_unless_zero() {
         assert!(wanted_from(Some("1")));
-        assert!(wanted_from(Some(" 1 ")));
+        assert!(wanted_from(None));
         assert!(!wanted_from(Some("0")));
-        assert!(!wanted_from(Some("true")));
-        assert!(!wanted_from(None));
+        assert!(!wanted_from(Some(" 0 ")));
     }
 }

@@ -11,7 +11,7 @@ use super::{Layout, Mip};
 /// stays as the fallback.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TILED_ROW_RUNS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TILED_ROW_RUNS").is_none_or(|v| v != "0"))
 }
 
 /// The X offsets of the runs in one tile, and where this mip starts in them.

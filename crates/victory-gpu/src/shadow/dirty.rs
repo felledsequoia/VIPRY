@@ -16,7 +16,7 @@ use super::PAGE;
 
 /// Whether refreshes plan from the bitmask and the pages written.
 pub(super) fn on() -> bool {
-    crate::asked_for!("VICTORY_REFRESH_DIRTY")
+    crate::toggled!("VICTORY_REFRESH_DIRTY")
 }
 
 /// Per page of title memory from a copy's start on: the write-watch asking

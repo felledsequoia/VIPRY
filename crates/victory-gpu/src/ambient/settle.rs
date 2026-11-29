@@ -30,7 +30,8 @@ fn share(dt: f32, ms: f32) -> f32 {
 fn constant() -> Option<f32> {
     static SET: OnceLock<Option<f32>> = OnceLock::new();
     *SET.get_or_init(|| {
-        let set = std::env::var("VICTORY_AMBIENT_SETTLE").ok()?;
+        // 800 ms when unset: the old 0.04 a frame at 30 fps; `0` turns it off.
+        let set = std::env::var("VICTORY_AMBIENT_SETTLE").unwrap_or_else(|_| "800".into());
         let ms = set.split(',').next()?.trim().parse::<f32>().ok()?;
         (ms.is_finite() && ms > 0.0).then_some(ms)
     })

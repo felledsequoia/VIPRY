@@ -60,7 +60,7 @@ pub(crate) fn enabled() -> bool {
         if crate::ab::bit(SWITCH).is_some() {
             return true;
         }
-        crate::switch::on(SWITCH)
+        std::env::var_os(SWITCH).is_none_or(|v| v != "0")
     })
 }
 

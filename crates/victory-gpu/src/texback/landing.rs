@@ -13,7 +13,7 @@ use std::sync::Mutex;
 /// Whether a landing checks the range before writing it. Off unless asked;
 /// flippable while the title runs when built with diagnostics.
 pub(crate) fn on() -> bool {
-    crate::asked_for!("VICTORY_TEXBACK_SAFE_LAND")
+    crate::toggled!("VICTORY_TEXBACK_SAFE_LAND")
 }
 
 /// The bytes of `[at, at + size)` while the list is prepared. The caller

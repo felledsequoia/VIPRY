@@ -18,8 +18,8 @@ pub(crate) fn mode() -> u8 {
             Ok("all") => 7,
             // Bit 8 without bit 2 would have no texture to make due.
             Ok("8") => 2 | 8,
-            Ok(value) => value.parse::<u8>().ok().filter(|&v| v <= 15).unwrap_or(1),
-            Err(_) => 1,
+            Ok(value) => value.parse::<u8>().ok().filter(|&v| v <= 15).unwrap_or(11),
+            Err(_) => 11,
         }
     })
 }

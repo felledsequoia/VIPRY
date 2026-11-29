@@ -7,7 +7,7 @@
 /// Whether the turns are on. Off unless asked; flippable while the title runs
 /// when built with diagnostics.
 pub(crate) fn on() -> bool {
-    crate::asked_for!("VICTORY_TEXTURE_TURNS")
+    crate::toggled!("VICTORY_TEXTURE_TURNS")
 }
 
 /// Checks a texture has found no change for this many frames before it takes
