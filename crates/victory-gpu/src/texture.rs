@@ -249,7 +249,7 @@ unsafe impl Sync for Through {}
 
 /// Whether [`alias`] copies texture to texture, without the buffer, when
 /// the host may copy the written format into the read one as it is
-/// (`VICTORY_ALIAS_DIRECT=1`; off by default).
+/// (on; `VICTORY_ALIAS_DIRECT=0` turns it off).
 ///
 /// D3D12 copies the bits of R32_UINT and R32_SINT into R9G9B9E5_SHAREDEXP
 /// and back, so those need no buffer. They are every alias copy of a
@@ -261,8 +261,7 @@ fn direct(
     read: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
 ) -> bool {
     use windows::Win32::Graphics::Dxgi::Common::*;
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let on = *ON.get_or_init(|| std::env::var_os("VICTORY_ALIAS_DIRECT").is_some_and(|v| v == "1"));
+    let on = crate::toggled!("VICTORY_ALIAS_DIRECT");
     let word = |f| f == DXGI_FORMAT_R32_UINT || f == DXGI_FORMAT_R32_SINT;
     let shared = |f| f == DXGI_FORMAT_R9G9B9E5_SHAREDEXP;
     on && (word(written) && shared(read) || shared(written) && word(read))

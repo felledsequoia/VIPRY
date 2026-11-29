@@ -3448,7 +3448,7 @@ pub(crate) fn will_meet(list: &HostList, wait: &crate::list::ValueWait) -> bool 
 
 /// Whether a submission sent ahead is cut before its first list that waits
 /// for flights, and the lists in front of it go to the card at once
-/// (`VICTORY_SEND_FREE_FIRST=1`; off by default).
+/// (on; `VICTORY_SEND_FREE_FIRST=0` turns it off).
 ///
 /// The card stood 37 ms a frame with nothing of ours queued while the
 /// submitting thread worked, in a play run of 2026-11-27 (game
@@ -3458,8 +3458,7 @@ pub(crate) fn will_meet(list: &HostList, wait: &crate::list::ValueWait) -> bool 
 /// flights write: those now run behind the flights while the thread waits
 /// and prepares the rest.
 fn send_free_first() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("VICTORY_SEND_FREE_FIRST"))
+    crate::toggled!("VICTORY_SEND_FREE_FIRST")
 }
 
 /// Since the last frame-rate line ([`send_free_first`]): submissions cut,
@@ -4061,7 +4060,7 @@ fn late_line(frames: f64) {
     if send_free_first() {
         let f: Vec<f64> = FREE_FIRST.iter().map(|f| f.swap(0, Ordering::Relaxed) as f64 / frames).collect();
         tracing::info!(
-            "submissions cut in front of their first list that waits for flights, per frame (VICTORY_SEND_FREE_FIRST=1): {:.1},              {:.1} lists sent in front of {:.1}",
+            "submissions cut in front of their first list that waits for flights, per frame (VICTORY_SEND_FREE_FIRST): {:.1},              {:.1} lists sent in front of {:.1}",
             f[0],
             f[1],
             f[2]
