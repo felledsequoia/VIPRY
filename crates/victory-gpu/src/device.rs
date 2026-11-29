@@ -167,7 +167,7 @@ pub extern "system" fn create(
     if out.is_null() {
         return S_FALSE;
     }
-    if *iid == LEVEL_IIDS[8] {
+    if *iid == LEVEL_IIDS[DEVICE11] {
         NEWER.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     object::answer(object::DEVICE, iid, Some(device()), out)
