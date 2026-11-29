@@ -880,6 +880,33 @@ mod tests {
     }
 
     #[test]
+    fn streamed_records_match_whole_records_at_every_truncation() {
+        let records: [&[u8]; 5] = [b"", b"abc", &[42; 173], b"", b"last"];
+        let full: Vec<u8> = records.iter().flat_map(|r| {
+            (r.len() as u32).to_le_bytes().into_iter().chain(r.iter().copied())
+        }).chain(u32::MAX.to_le_bytes()).collect();
+        for cap in [1, 4, 17, 256] {
+            for len in 0..=full.len() {
+                let mut end = 0;
+                let want = records.iter().take_while(|r| {
+                    if end + 4 + r.len() > len { return false }
+                    end += 4 + r.len(); true
+                }).count();
+                let mut count = 0;
+                let actual = scan_records(BufReader::with_capacity(cap, &full[..len]), len as u64, |i, row| {
+                    assert_eq!(i, count);
+                    assert_eq!(row, records[i]);
+                    count += 1;
+                }).unwrap();
+                assert_eq!((actual, count), (end as u64, want));
+            }
+        }
+        // A short read of a length-validated record is an I/O error, not a
+        // torn-tail offset that book() is allowed to truncate the file to.
+        assert!(scan_records(BufReader::new(&full[..7]), 17, |_, _| ()).is_err());
+    }
+
+    #[test]
     fn a_torn_end_is_not_read() {
         let dir = std::env::temp_dir().join(format!("victory-known-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
