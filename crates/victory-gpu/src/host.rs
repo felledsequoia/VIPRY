@@ -10095,6 +10095,12 @@ struct Presenter {
     panel: panel::Panel,
     /// The F1 settings menu.
     menu: menu::Menu,
+    /// Whether our own swap chain was made to show frames as soon as they
+    /// are presented. Its flags must be kept by `ResizeBuffers`.
+    tearing: bool,
+    /// Presents ask for that until one is refused; then they wait for the
+    /// refresh for the rest of the run.
+    presents_tearing: bool,
 }
 
 /// The frame rate, shown in the window's caption every second and logged
@@ -10758,7 +10764,7 @@ impl Host {
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
-                    .ResizeBuffers(BUFFERS, width, height, format, DXGI_SWAP_CHAIN_FLAG(0))
+                    .ResizeBuffers(BUFFERS, width, height, format, crate::present::tearing::chain_flags(p.tearing))
             };
             match resized {
                 Ok(()) => {
@@ -11036,7 +11042,18 @@ impl Host {
             // presenting on its own queue; DLSS alone or no DLSS did not.
             send_thread::wait_idle();
             let called = crate::streamline::present_called(&presenting);
-            let _ = p.swap_chain.Present(pacing::present_sync(), DXGI_PRESENT(0));
+            let tearing = p.presents_tearing;
+            let sync = pacing::present_sync();
+            let shown = p.swap_chain.Present(
+                crate::present::tearing::interval(tearing, sync),
+                crate::present::tearing::present_flags(tearing),
+            );
+            // A refused tearing present ends them for the run; show this
+            // frame at the next refresh instead.
+            if shown.is_err() && tearing {
+                crate::present::tearing::on_refused(&mut p.presents_tearing, shown);
+                let _ = p.swap_chain.Present(sync, DXGI_PRESENT(0));
+            }
             crate::present::smooth::presented();
             crate::streamline::present_returned(called);
             crate::streamline::present_ends(presenting);
@@ -11074,6 +11091,9 @@ impl Host {
         // SAFETY: plain object creation for our window.
         unsafe {
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            // One tearing switch for our own chain. Frame generation's proxy
+            // chain is left as it was.
+            let tearing = crate::present::tearing::supported(&factory);
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width,
                 Height: height,
@@ -11086,6 +11106,12 @@ impl Host {
                 BufferCount: BUFFERS,
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 ..Default::default()
+            };
+            // Only our own swap chain gets the tearing flags; ResizeBuffers
+            // must be given the same ones later.
+            let own_desc = DXGI_SWAP_CHAIN_DESC1 {
+                Flags: crate::present::tearing::chain_flags(tearing).0 as u32,
+                ..desc
             };
             // With frame generation, through Streamline's factory proxy and
             // on its queue proxy: the swap chain is its proxy.
@@ -11107,12 +11133,12 @@ impl Host {
                 }
                 Some(Err(e)) => {
                     crate::streamline::swap_chain_made(false, Some(&e));
-                    factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?
+                    factory.CreateSwapChainForHwnd(&self.queue, hwnd, &own_desc, None, None)?.cast::<IDXGISwapChain3>()?
                 }
                 // (`VICTORY_STREAMLINE_PRESENT=1`, DLSS without frame
                 // generation: Streamline's proxy of it, for its present hook.)
                 None => crate::streamline::present_hooked(
-                    factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?,
+                    factory.CreateSwapChainForHwnd(&self.queue, hwnd, &own_desc, None, None)?.cast::<IDXGISwapChain3>()?,
                 ),
             };
             // HDR10 output (`VICTORY_HDR`): colour space and metadata for the chain just made
@@ -11135,6 +11161,8 @@ impl Host {
                 composer: None,
                 panel: panel::Panel::new(),
                 menu: menu::Menu::new(),
+                tearing,
+                presents_tearing: tearing,
             })
         }
     }

@@ -3,3 +3,5 @@
 
 #[cfg(windows)]
 pub(crate) mod smooth;
+#[cfg(windows)]
+pub(crate) mod tearing;
