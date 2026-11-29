@@ -1112,6 +1112,8 @@ pub mod known;
 mod left_out_log;
 #[cfg(windows)]
 mod library;
+#[cfg(any(windows, test))]
+mod budget;
 #[cfg(windows)]
 mod make;
 #[cfg(windows)]
