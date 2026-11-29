@@ -24,7 +24,7 @@
 
 use super::*;
 
-/// Whether `VICTORY_NAN_SCRUB=1` (or `VICTORY_RT_ON=1`, which needs it).
+/// Whether `VICTORY_NAN_SCRUB=1` (or ray tracing is on, `VICTORY_RT_ON` not `0`, which needs it).
 pub(super) fn nan_scrub() -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_SCRUB.get() {

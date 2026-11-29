@@ -1,4 +1,4 @@
-//! `VICTORY_RT_ON=1` (off by default), the host side of the master switch
+//! `VICTORY_RT_ON` (on by default; `=0` turns it off), the host side of the master switch
 //! for the title's own ray tracing (`victory_shader::emit::rt_on` has the
 //! translation side: nodes are read, the NaN scrub runs). What it sets here:
 //!
@@ -12,11 +12,11 @@
 //!   `scripts/rt_work_off_hashes.txt`) are not applied: they cut the very
 //!   passes this switch wants. Other lists stay.
 //!
-//! Nothing here changes a run without the switch.
+//! With `VICTORY_RT_ON=0` nothing here changes a run.
 
 use std::path::Path;
 
-/// Whether `VICTORY_RT_ON=1`.
+/// Whether ray tracing is on (not `VICTORY_RT_ON=0`).
 pub(super) fn on() -> bool {
     victory_shader::emit::rt_on()
 }

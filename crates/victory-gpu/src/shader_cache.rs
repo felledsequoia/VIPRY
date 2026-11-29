@@ -150,7 +150,14 @@ fn build() -> [u8; 32] {
             // Only a switch that is set: a name added to this list for a new
             // switch, left unset, keeps every translation cached before it
             // (each such name had made a new build translate them all again).
-            let Some(value) = std::env::var_os(name) else { continue };
+            // (`VICTORY_RT_ON` is on unset: keyed as its `1`, so the entries of
+            // runs that set it are served; off, it is keyed as unset was.)
+            let value = if name == "VICTORY_RT_ON" {
+                victory_shader::emit::rt_on().then(|| std::ffi::OsString::from("1"))
+            } else {
+                std::env::var_os(name)
+            };
+            let Some(value) = value else { continue };
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
             bytes.extend_from_slice(value.as_encoded_bytes());
