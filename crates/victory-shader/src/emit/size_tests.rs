@@ -180,6 +180,41 @@ fn the_size_of_a_null_texture_is_one_texel() {
     }
 }
 
+/// `VICTORY_QUERY_ZERO=1`: `image_get_resinfo` of a 2D view reads 0 for the depth
+/// it has no axis for (1 before).
+#[test]
+fn the_depth_of_a_2d_query_is_zero_with_query_zero() {
+    let words = [
+        TABLE,
+        &[
+            0xF40C_0201, // s_load_dwordx8 s[8:15], s[2:3], 0
+            0xFA00_0000,
+            0x7E04_0280, // v_mov_b32 v2, 0 (mip)
+            0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+            0xF038_0F08, // image_get_resinfo v[12:15], v2, s[8:15] dmask:0xf 2D
+            0x0002_0C02,
+            0xBF8C_3F70, // s_waitcnt vmcnt(0)
+            0xE078_0000, // buffer_store_dwordx4 v[12:15], off, s[20:23], 0
+            0x8005_0C00,
+            0xBF81_0000, // s_endpgm
+        ],
+    ]
+    .concat();
+    let pixels = [[0.0; 4]; 6];
+    let views = [View::Texture(3, 2, &pixels), View::Texture(3, 2, &pixels), View::RawUav(4)];
+    let was = lower::TEST_QUERY_ZERO.replace(Some(true));
+    let zero = build(&words, (8, 0)).expect("translates");
+    lower::TEST_QUERY_ZERO.set(Some(false));
+    let before = build(&words, (8, 0)).expect("translates");
+    lower::TEST_QUERY_ZERO.set(was);
+    for (label, got) in run(&zero, &views) {
+        assert_eq!(got[..4], [3, 2, 0, 1], "{label}");
+    }
+    for (label, got) in run(&before, &views) {
+        assert_eq!(got[..4], [3, 2, 1, 1], "{label}: without the switch");
+    }
+}
+
 /// Without the height nothing tells a 2D texture from the others: taken for
 /// one, as most are. A volume's depth or an array's layers are no 2D
 /// texture's.

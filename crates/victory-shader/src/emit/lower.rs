@@ -40,6 +40,9 @@ mod nan_scrub;
 use nan_scrub::nan_scrub;
 mod hdr_clamp;
 mod null_view_size;
+mod query_zero;
+#[cfg(test)]
+pub(super) use query_zero::TEST_QUERY_ZERO;
 #[cfg(test)]
 pub(super) use null_view_size::TEST_NULL_VIEW_SIZE;
 use hdr_clamp::hdr_clamp;
@@ -11888,8 +11891,11 @@ impl<'a> Lower<'a> {
                 return Err("an image result");
             };
             for (k, ch) in (0..4u32).filter(|ch| dmask >> ch & 1 != 0).enumerate() {
-                let x = if ch == 3 && uav || !present[ch as usize] {
+                let x = if ch == 3 && uav {
                     one
+                } else if !present[ch as usize] {
+                    // `VICTORY_QUERY_ZERO` (`query_zero.rs`).
+                    self.missing_extent(kind, one)
                 } else {
                     self.s.m.extract(c, d, ch)
                 };
