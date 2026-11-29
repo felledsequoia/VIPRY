@@ -664,6 +664,12 @@ pub(crate) fn pipeline(
     };
     let wide = HSTRING::from(name);
     let Some(library) = library().filter(|_| !STATIC_SAMPLERS.get()) else {
+        // The driver's compiler takes gigabytes for a big program and ends the
+        // process where it finds no memory: not started while the PC is short
+        // (`crate::compilemem`); the maker makes the pipeline again later.
+        let Some(_permit) = crate::compilemem::begin(name) else {
+            return Err(crate::memguard::refusal());
+        };
         MADE.fetch_add(1, Ordering::Relaxed);
         let began = std::time::Instant::now();
         let made = create();
@@ -696,6 +702,9 @@ pub(crate) fn pipeline(
     };
     // Compiled outside any lock: compiles take up to seconds.
     let pso = {
+        let Some(_permit) = crate::compilemem::begin(name) else {
+            return Err(crate::memguard::refusal());
+        };
         let _call = call("make", name);
         let made_at = std::time::Instant::now();
         let pso = create()?;

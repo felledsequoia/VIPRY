@@ -281,7 +281,13 @@ pub(super) fn make_with(p: &Pending, build: impl FnOnce() -> Option<HostPipeline
         }
     }
     let mut claim = Claim(p, true);
+    crate::memguard::take_deferred();
     let made = build();
+    // A compile the memory guard put off is not a refusal: made again later.
+    if made.is_none() && crate::memguard::take_deferred() {
+        super::defer::put_off(p);
+        return;
+    }
     let _ = p.made.set(made);
     claim.1 = false;
 }

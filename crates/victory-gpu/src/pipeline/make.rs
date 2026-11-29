@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
+mod defer;
 mod reap;
 mod sample_mask;
 pub(super) use sample_mask::masked_ready;
@@ -74,6 +75,9 @@ pub(crate) struct Pending {
     no_wait: bool,
     /// The worker making it and the draws waiting ([`super::warm_serving`]).
     boost: super::warm_serving::Boost,
+    /// Until when (`crate::host::now_ms`) a compile put off for low memory is
+    /// not tried again ([`defer`]).
+    retry_at: AtomicU64,
 }
 
 /// Whether a compute shader of the pipeline carries `name`, a pipeline from
@@ -264,6 +268,7 @@ impl Pending {
             missed_wait: Default::default(),
             no_wait,
             boost: Default::default(),
+            retry_at: AtomicU64::new(0),
         }
     }
 
@@ -531,6 +536,8 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
         if p.no_wait {
             super::wait_policy::not_waited(WAITING.load(Ordering::Relaxed));
+        } else if p.retry_waits() {
+            // Put off for memory: nothing makes it until the pause is over.
         } else {
             wait(p, crate::frame::current());
         }
@@ -844,7 +851,7 @@ static AVAILABLE: Condvar = Condvar::new();
 /// Start or promote work for a draw without waiting behind the entire early
 /// list. Queue changes and worker claims happen under the same lock.
 fn start(p: &Arc<Pending>, priority: u8) {
-    if p.queue_state.load(Ordering::Relaxed) >= priority {
+    if p.queue_state.load(Ordering::Relaxed) >= priority || p.retry_waits() {
         return;
     }
     if !workers() {
