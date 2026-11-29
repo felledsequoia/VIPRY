@@ -54,6 +54,17 @@ float3 pq_encode(float3 nits) {
     float3 p = pow(saturate(nits / 10000.0), m1);
     return pow((c1 + c2 * p) / (1.0 + c3 * p), m2);
 }
+// A clamp to [0,1] that is safe for NaN: saturate() makes a NaN 0, which showed as black specks and a black sun
+// where the upscaler or frame generation handed one over. Here a NaN becomes 1, +infinity 1, a negative value
+// and -infinity 0. The test is on the bits: the compiler may fold x != x or isnan() away (CLEAN: VICTORY_COMPOSE_NAN).
+float clean1(float x) {
+#if CLEAN
+    return (asuint(x) & 0x7FFFFFFFu) > 0x7F800000u ? 1.0 : saturate(x);
+#else
+    return saturate(x);
+#endif
+}
+float3 clean(float3 x) { return float3(clean1(x.r), clean1(x.g), clean1(x.b)); }
 struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
 [RootSignature(RS)]
 V vs(uint id : SV_VertexID) {
@@ -75,7 +86,7 @@ float4 ps(V v) : SV_Target {
     }
     float4 o = over.SampleLevel(smooth_, ouv, 0) * inside;
     if (out_pq == 0) {
-        return float4(saturate(o.rgb + s.rgb * (1 - saturate(o.a))), 1);
+        return float4(clean(o.rgb + s.rgb * (1 - clean1(o.a))), 1);
     }
     float a = over_on != 0 ? saturate(o.a) : 0;
     float3 over_nits = float3(0, 0, 0);
@@ -111,14 +122,22 @@ unsafe impl Send for Composer {}
 // SAFETY: as above.
 unsafe impl Sync for Composer {}
 
+/// Whether the composer's clamp keeps a NaN from coming out black. On by default;
+/// `VICTORY_COMPOSE_NAN=0`: plain `saturate`, as before.
+fn nan_clean() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPOSE_NAN").is_none_or(|v| v != "0"))
+}
+
 fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
+    let source = format!("#define CLEAN {}\n{SOURCE}", u8::from(nan_clean()));
     let mut code: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; the out pointer is
     // ours.
     unsafe {
         D3DCompile(
-            SOURCE.as_ptr().cast(),
-            SOURCE.len(),
+            source.as_ptr().cast(),
+            source.len(),
             s!("compose"),
             None,
             None,
