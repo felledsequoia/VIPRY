@@ -43,6 +43,8 @@ mod range_lock;
 mod fault_first;
 // `VICTORY_FAULT_RETRY`.
 mod fault_retry;
+// `VICTORY_FAULT_OPEN_DONE`.
+mod open_done;
 // `VICTORY_UNSEEN_ALIAS`.
 mod unseen_alias;
 // `VICTORY_COMMIT_MEMO`.
@@ -1625,6 +1627,10 @@ fn open_unlocked(block: usize) -> bool {
         protect_count::set(By::FaultUnlocked, block, block + 1, old);
         done = false;
     }
+    if done {
+        // The block is writable now: faults waiting for this opening need ask no one.
+        open_done::done(block);
+    }
     #[cfg(feature = "diagnostics")]
     let told = others.len();
     // After the protection: who settles it may let the block be guarded again.
@@ -1668,6 +1674,7 @@ fn settle(g: &Guards) {
             for &other in &others {
                 TOLD.clear(other);
             }
+            open_done::clear(block);
             OPENING.clear(block);
             continue;
         }
@@ -1699,6 +1706,7 @@ fn settle(g: &Guards) {
         for &other in &others {
             TOLD.clear(other);
         }
+        open_done::clear(block);
         OPENING.clear(block);
     }
 }
@@ -3807,14 +3815,23 @@ pub(crate) fn install() {
             // Another thread is opening it so: writable in a few
             // microseconds, with no lock waited for.
             let began = std::time::Instant::now();
-            while OPENING.any(block, block + 1) && began.elapsed().as_micros() < 100 {
-                if writable(at) {
+            if open_done::on() {
+                // By the opening fault's bit, with no question to Windows.
+                if open_done::wait(block, at, &OPENING, ours.is_none()) {
                     #[cfg(feature = "diagnostics")]
                     crate::faultbook::note(crate::faultbook::What::Open, block, began.elapsed().as_nanos() as usize, 0);
                     return EXCEPTION_CONTINUE_EXECUTION;
                 }
-                for _ in 0..64 {
-                    std::hint::spin_loop();
+            } else {
+                while OPENING.any(block, block + 1) && began.elapsed().as_micros() < 100 {
+                    if writable(at) {
+                        #[cfg(feature = "diagnostics")]
+                        crate::faultbook::note(crate::faultbook::What::Open, block, began.elapsed().as_nanos() as usize, 0);
+                        return EXCEPTION_CONTINUE_EXECUTION;
+                    }
+                    for _ in 0..64 {
+                        std::hint::spin_loop();
+                    }
                 }
             }
             #[cfg(feature = "diagnostics")]
@@ -3825,9 +3842,11 @@ pub(crate) fn install() {
         // again since that (then it is ours again, not read-only for some
         // other reason).
         let rip = r.ExceptionAddress as usize;
-        for _ in 0..3 {
+        for n in 0..3 {
             if !PROTECTED.any(block, block + 1)
-                && (fault_retry::should_retry(rip, at) || writable(at))
+                && ((n == 0 && ours.is_none() && open_done::on() && open_done::again(at, 1))
+                    || fault_retry::should_retry(rip, at)
+                    || writable(at))
             {
                 #[cfg(feature = "diagnostics")]
                 crate::faultbook::note(crate::faultbook::What::Open, block, 0, 0);
