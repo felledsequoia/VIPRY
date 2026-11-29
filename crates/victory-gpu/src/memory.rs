@@ -1096,6 +1096,23 @@ impl Memory {
         fill(self.entry(page), copy, at as u64 - self.copies[copy].span().0);
     }
 
+    /// The packed structure at `address` gave way to another one at the same
+    /// address: as [`Memory::gone`], but its pages stay where they are and the
+    /// new structure takes them. Given back and placed again they would go to
+    /// other places (the free list is last in, first out) after the
+    /// submission asked the write watch, so the card's directory would name the
+    /// old places while the packed bytes went up to the new ones: rays walk
+    /// packed bytes as nodes until their iteration limit.
+    fn replaced(&mut self, address: u64) {
+        let Some(packed) = self.packed.remove(&address) else { return };
+        for page in address / PAGE..=(address + packed.len - 1) / PAGE {
+            if let Some(held) = self.pages.get_mut(&page) {
+                held.owners = held.owners.saturating_sub(1);
+            }
+        }
+        self.stats.gone += 1;
+    }
+
     /// The packed structure at `address` is gone: the pages it alone had are
     /// given back.
     fn gone(&mut self, address: u64) {
@@ -1286,7 +1303,7 @@ impl Memory {
                 return;
             }
             if known.header != header {
-                self.gone(address);
+                self.replaced(address);
             }
         }
         let last = (address + len - 1) / PAGE;
