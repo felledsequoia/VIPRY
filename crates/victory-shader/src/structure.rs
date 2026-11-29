@@ -68,6 +68,42 @@ pub struct Bools {
 
 /// The tables below have small integer keys; SipHash dominated run time.
 type Map<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
+type Set<K> = HashSet<K, BuildHasherDefault<Fx>>;
+
+/// A set of what a walk has met: a list scan while it is small (most lane
+/// masks are a handful of nodes), a hash set once it grows.
+struct Seen<T> {
+    list: Vec<T>,
+    set: Set<T>,
+}
+
+impl<T> Default for Seen<T> {
+    fn default() -> Self {
+        Seen {
+            list: Vec::new(),
+            set: Set::default(),
+        }
+    }
+}
+
+impl<T: Copy + Eq + std::hash::Hash> Seen<T> {
+    const SCAN: usize = 32;
+
+    /// Adds `x`; false if it was already in.
+    fn insert(&mut self, x: T) -> bool {
+        if self.set.is_empty() {
+            if self.list.contains(&x) {
+                return false;
+            }
+            if self.list.len() < Self::SCAN {
+                self.list.push(x);
+                return true;
+            }
+            self.set.extend(self.list.drain(..));
+        }
+        self.set.insert(x)
+    }
+}
 
 /// FxHash's multiply-rotate step.
 #[derive(Default)]
@@ -142,15 +178,18 @@ impl Bools {
         vars.into_iter().map(|v| self.atoms[v as usize]).collect()
     }
 
+    /// The variables `b` tests, in the order a depth-first walk meets them.
+    /// Each node is visited once: scanning lists of every node and variable
+    /// seen made this quadratic in the size of `b`.
     fn vars(&self, b: Bool) -> Vec<u32> {
-        let (mut seen, mut vars, mut stack) = (Vec::new(), Vec::new(), vec![b]);
+        let (mut seen, mut found) = (Seen::default(), Seen::default());
+        let (mut vars, mut stack) = (Vec::new(), vec![b]);
         while let Some(b) = stack.pop() {
             let (v, lo, hi) = self.nodes[b.0 as usize];
-            if v == TERMINAL || seen.contains(&b) {
+            if v == TERMINAL || !seen.insert(b) {
                 continue;
             }
-            seen.push(b);
-            if !vars.contains(&v) {
+            if found.insert(v) {
                 vars.push(v);
             }
             stack.extend([lo, hi]);
@@ -391,36 +430,54 @@ impl Bools {
         r
     }
 
-    fn restrict(&mut self, b: Bool, v: u32, value: bool, memo: &mut Map<Bool, Bool>) -> Bool {
-        let (bv, lo, hi) = self.nodes[b.0 as usize];
-        if bv == TERMINAL || bv > v {
+    /// `b` with every variable in `values` (sorted by variable) replaced by
+    /// its value. Nothing below a node testing a later variable than the
+    /// last of them changes.
+    fn restrict(&mut self, b: Bool, values: &[(u32, bool)], memo: &mut Map<Bool, Bool>) -> Bool {
+        let (v, lo, hi) = self.nodes[b.0 as usize];
+        if v == TERMINAL || values.last().is_none_or(|&(last, _)| v > last) {
             return b;
-        }
-        if bv == v {
-            return if value { hi } else { lo };
         }
         if let Some(&r) = memo.get(&b) {
             return r;
         }
-        let l = self.restrict(lo, v, value, memo);
-        let h = self.restrict(hi, v, value, memo);
-        let r = self.mk(bv, l, h);
-        memo.insert(b, r);
+        let decided = values.binary_search_by_key(&v, |&(v, _)| v).ok();
+        let r = match decided {
+            Some(i) => self.restrict(if values[i].1 { hi } else { lo }, values, memo),
+            None => {
+                let l = self.restrict(lo, values, memo);
+                let h = self.restrict(hi, values, memo);
+                self.mk(v, l, h)
+            }
+        };
+        // While only decided nodes were walked the walk is one path, which
+        // meets no node twice: the table (and its allocation) can wait.
+        if decided.is_none() || !memo.is_empty() {
+            memo.insert(b, r);
+        }
         r
     }
 
-    /// `b` with each atom that `known` decides replaced by its value.
-    fn given(&mut self, mut b: Bool, known: Bool) -> Bool {
+    /// `b` with each atom that `known` decides replaced by its value. The
+    /// atoms are replaced together, in one walk of `b`: cofactors for
+    /// different variables commute, and a walk per atom made this cost the
+    /// size of `b` times the number of atoms.
+    fn given(&mut self, b: Bool, known: Bool) -> Bool {
+        let mut values = Vec::new();
         for v in self.vars(b) {
             let x = self.mk(v, Bool::FALSE, Bool::TRUE);
             let nx = self.not(x);
             if self.implies(known, x) {
-                b = self.restrict(b, v, true, &mut Map::default());
+                values.push((v, true));
             } else if self.implies(known, nx) {
-                b = self.restrict(b, v, false, &mut Map::default());
+                values.push((v, false));
             }
         }
-        b
+        if values.is_empty() {
+            return b;
+        }
+        values.sort_unstable();
+        self.restrict(b, &values, &mut Map::default())
     }
 }
 
