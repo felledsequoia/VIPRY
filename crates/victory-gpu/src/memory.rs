@@ -77,6 +77,8 @@ use crate::host::sets::{CopySet, Member};
 use crate::host::{HostList, host};
 use crate::shadow::Shadow;
 
+pub(crate) mod bvh_slots;
+
 /// Copies that can be numbered (the run of heap slots is one longer).
 const COPIES: u32 = (1 << 12) - 1;
 /// A directory page.

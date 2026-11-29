@@ -461,6 +461,7 @@ fn extents(this: *mut c_void, batch: *const BatchedDesc, count: u32) {
                 slots.clear();
             }
             slots.insert(build.dest, fact.dest);
+            victory_gpu::bvh_slot_register(build.dest, fact.dest);
         }
         let mut needs = PrebuildInfo::default();
         // SAFETY: the title's own function, as the title calls it (no stream
@@ -492,7 +493,8 @@ extern "system" fn copy_structure(this: *mut c_void, list: *mut c_void, dest: u6
     }
     // The copy's length is the compacted size the title read back from the
     // slot its build named (`SIZE_SLOTS`); the GPU side reads it there.
-    let slot = SIZE_SLOTS.lock().unwrap_or_else(|e| e.into_inner()).get(&source).copied().unwrap_or(0);
+    let slot = victory_gpu::bvh_slot_resolve(source)
+        .unwrap_or_else(|| SIZE_SLOTS.lock().unwrap_or_else(|e| e.into_inner()).get(&source).copied().unwrap_or(0));
     let sized = victory_gpu::structure_copied(dest, source, slot);
     if traced() && COUNTS.ever[COPY].load(Relaxed) <= 64 {
         tracing::info!(
