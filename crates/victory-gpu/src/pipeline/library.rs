@@ -132,7 +132,7 @@ fn holds() -> bool {
 }
 
 /// Whether the mapped library's file is read into memory at once when the
-/// library opens (`VICTORY_LIBRARY_PREFETCH=1`; off by default). A warm run
+/// library opens (on; `VICTORY_LIBRARY_PREFETCH=0`: not). A warm run
 /// loads ~4,500 pipelines from it at boot, each a page fault or more into a
 /// 690 MB file, while the title streams its own data from disk; in the runs
 /// whose boot queue drained slowly (2,300 of 4,500 loaded in 20 s, the rest
@@ -140,7 +140,7 @@ fn holds() -> bool {
 /// cache. One large request instead of scattered 4 KB reads, at t≈1 s.
 fn prefetch() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_PREFETCH").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_PREFETCH").is_none_or(|v| v != "0"))
 }
 
 /// A whole file mapped into memory: read-only (the library's file) or
@@ -611,7 +611,7 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
                     if prefetch() {
                         let began = std::time::Instant::now();
                         let asked = file.prefetch();
-                        tracing::info!(asked, bytes, ms = began.elapsed().as_millis() as u64, "pipeline library: whole file asked for at once (VICTORY_LIBRARY_PREFETCH=1)");
+                        tracing::info!(asked, bytes, ms = began.elapsed().as_millis() as u64, "pipeline library: whole file asked for at once (VICTORY_LIBRARY_PREFETCH=0 turns it off)");
                     }
                 }
                 super::warm_serving::opened(true);
