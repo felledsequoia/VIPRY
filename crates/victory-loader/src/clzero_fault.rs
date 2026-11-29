@@ -1,17 +1,18 @@
-//! Zero a guarded line with ordinary stores (`VICTORY_CLZERO_FAULT=1`, off by
-//! default).
+//! Zero a guarded line with ordinary stores (on by default; `VICTORY_CLZERO_FAULT=0`
+//! turns it off).
 //!
 //! The console's `clzero` faults like a store when the line is guarded; the
 //! write-watch guard opens the block and the store completes. Our emulation
 //! raises an illegal instruction instead, which that handler never sees, so
-//! a `clzero` on a guarded line ended the run. With the switch on, a line
+//! a `clzero` on a guarded line ended the run. With the switch on (the default), a line
 //! the host marked read-only or reserved is zeroed with stores from the
 //! handler: they fault into the same handler a title store would. Free
 //! memory is still left to the title's exception.
 
 /// Whether guarded lines are zeroed through a fault.
 pub(crate) fn on() -> bool {
-    std::env::var("VICTORY_CLZERO_FAULT").is_ok_and(|v| v.trim() == "1")
+    std::env::var("VICTORY_CLZERO_FAULT").is_ok_and(|v| v.trim() != "0")
+        || std::env::var_os("VICTORY_CLZERO_FAULT").is_none()
 }
 
 /// Zeroes the 64-byte line at `line` through ordinary stores. Returns false,
