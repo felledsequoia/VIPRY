@@ -11015,6 +11015,9 @@ impl Host {
                     );
                 }
             }
+            // Present smoothing (`VICTORY_PRESENT_SMOOTH`): hold this frame
+            // before it is handed to frame generation or the swap chain.
+            crate::present::smooth::hold();
             let presenting = crate::streamline::present_begins(
                 frame,
                 crate::streamline::Planes {
@@ -11034,6 +11037,7 @@ impl Host {
             send_thread::wait_idle();
             let called = crate::streamline::present_called(&presenting);
             let _ = p.swap_chain.Present(pacing::present_sync(), DXGI_PRESENT(0));
+            crate::present::smooth::presented();
             crate::streamline::present_returned(called);
             crate::streamline::present_ends(presenting);
             showing.next("the frame meter");
