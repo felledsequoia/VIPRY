@@ -1123,6 +1123,14 @@ mod wait_each;
 mod wait_policy;
 
 mod warm_serving;
+
+mod held_frame;
+
+/// A frame reached our window ([`held_frame`]).
+#[cfg(windows)]
+pub(crate) fn presented() {
+    held_frame::presented();
+}
 #[cfg(windows)]
 pub(crate) mod pieces;
 

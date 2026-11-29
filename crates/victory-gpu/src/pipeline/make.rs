@@ -622,7 +622,8 @@ fn shared_budget() -> bool {
 fn wait(p: &Pending, frame: u64) {
     let screen = p.screen && screens_first();
     let budget = if screen { screen_budget() } else { wait_budget() };
-    if budget.is_zero() || p.failed.load(Ordering::Acquire) || super::spare::given_up(p) {
+    let room = super::held_frame::room();
+    if budget.is_zero() || room.is_some_and(|r| r.is_zero()) || p.failed.load(Ordering::Acquire) || super::spare::given_up(p) {
         return;
     }
     if !screen && p.missed_wait.skip() {
@@ -646,7 +647,7 @@ fn wait(p: &Pending, frame: u64) {
         if spent.0 != frame {
             *spent = (frame, Duration::ZERO);
         }
-        let left = budget.saturating_sub(spent.1).min(own);
+        let left = budget.saturating_sub(spent.1).min(own).min(room.unwrap_or(Duration::MAX));
         if shared {
             spent.1 += left;
         }
@@ -740,6 +741,8 @@ struct Queue {
     slow_now: usize,
     replay: VecDeque<Arc<Pending>>,
     requested: VecDeque<Arc<Pending>>,
+    /// Early or replay entries promoted since the lists were last swept.
+    promotions_since_sweep: usize,
 }
 
 impl Queue {
@@ -751,6 +754,7 @@ impl Queue {
             slow_now: 0,
             replay: VecDeque::new(),
             requested: VecDeque::new(),
+            promotions_since_sweep: 0,
         }
     }
 
@@ -777,10 +781,24 @@ impl Queue {
         } else {
             self.early.push_back(p.clone());
         }
+        if prev == EARLY || prev == REPLAY {
+            self.promotions_since_sweep += 1;
+        }
         Some(prev == NOT_QUEUED)
     }
 
     fn pop(&mut self, screens_only: bool, slow_limit: usize) -> Option<Arc<Pending>> {
+        // Requested work can keep promoted entries (and what they hold) in
+        // the early lists behind an unclaimed one. Sweep after enough
+        // promotions to pay for the scan. Port of trustno1 c2c2390b8.
+        let slots = self.early.len() + self.slow.len() + self.replay.len();
+        if self.promotions_since_sweep != 0 && self.promotions_since_sweep >= slots.div_ceil(2) {
+            let state = |want: u8| move |p: &Arc<Pending>| p.queue_state.load(Ordering::Relaxed) == want;
+            self.early.retain(state(EARLY));
+            self.slow.retain(state(EARLY));
+            self.replay.retain(state(REPLAY));
+            self.promotions_since_sweep = 0;
+        }
         // An early entry can have been promoted and claimed already.
         let unclaimed = |list: &mut VecDeque<Arc<Pending>>, state: u8| {
             std::iter::from_fn(|| list.pop_front()).find(|p| p.queue_state.load(Ordering::Relaxed) == state)
@@ -1081,6 +1099,7 @@ fn drained() {
             made = MADE.load(Ordering::Relaxed),
             loaded = LOADED.load(Ordering::Relaxed),
             started_early = EARLY.load(Ordering::Relaxed),
+            boosted = super::warm_serving::boosted(),
             "host pipelines all made"
         );
     }
