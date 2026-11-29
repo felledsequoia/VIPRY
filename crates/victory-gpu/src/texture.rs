@@ -19,6 +19,7 @@ pub(crate) mod ahead;
 pub(crate) mod copy_clip;
 mod delta;
 pub(crate) mod look_cadence;
+pub(crate) mod painted_every;
 pub(crate) mod mapped_cache;
 mod plane_same;
 pub(crate) mod slot_delta;
