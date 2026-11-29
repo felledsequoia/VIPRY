@@ -22,6 +22,9 @@ clap.workspace = true
 walkdir.workspace = true
 
 [features]
+# mimalloc is the process allocator by default (`VICTORY_ALLOC=system` for
+# the system heap): a quarter of the submitting thread's time was in it.
+default = ["mimalloc"]
 # The Windows 10 build: loads Microsoft's D3D12 Agility SDK from a `D3D12`
 # folder next to the exe (src/agility.rs). Never for the plain build.
 agility = []

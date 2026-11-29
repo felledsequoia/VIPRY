@@ -1,14 +1,14 @@
 //! Global allocator choice for builds that include the optional allocator.
 //!
-//! The `mimalloc` feature builds the other allocator in; `VICTORY_ALLOC=mimalloc`
-//! selects it at run time. Off by default, so ordinary builds use the system
-//! allocator. Diagnostics builds keep the counting allocator in `copystat`,
+//! The `mimalloc` feature (on by default in the `victory` app) builds
+//! mimalloc in and uses it; `VICTORY_ALLOC=system` picks the system
+//! allocator at run time. Diagnostics builds keep the counting allocator in `copystat`,
 //! which forwards here; release builds with the feature use `Selected`.
 
 /// `VICTORY_ALLOC` in UTF-16, followed by a zero.
 const NAME: [u16; 14] = [86, 73, 67, 84, 79, 82, 89, 95, 65, 76, 76, 79, 67, 0];
-/// `mimalloc` in UTF-16, without a zero.
-const MIMALLOC: [u16; 8] = [109, 105, 109, 97, 108, 108, 111, 99];
+/// `system` in UTF-16, without a zero.
+const SYSTEM_NAME: [u16; 6] = [115, 121, 115, 116, 101, 109];
 
 #[cfg(feature = "mimalloc")]
 #[link(name = "kernel32", kind = "raw-dylib")]
@@ -25,11 +25,11 @@ fn asked_for_mimalloc() -> bool {
         // SAFETY: the name is zero-terminated; the buffer is ours and its
         // length is passed to the host.
         let len = unsafe { GetEnvironmentVariableW(NAME.as_ptr(), value.as_mut_ptr(), value.len() as u32) };
-        len > 0 && (len as usize) < value.len() && value[..len as usize] == MIMALLOC
+        !(len > 0 && (len as usize) < value.len() && value[..len as usize] == SYSTEM_NAME)
     })
 }
 
-/// The allocator to use. The system allocator is the default.
+/// The allocator to use: mimalloc unless `VICTORY_ALLOC=system`.
 #[cfg(feature = "mimalloc")]
 pub(crate) fn backing() -> &'static (dyn std::alloc::GlobalAlloc + Send + Sync) {
     static SYSTEM: std::alloc::System = std::alloc::System;
@@ -85,7 +85,7 @@ static HEAP: Selected = Selected;
 mod tests {
     #[test]
     fn the_switch_selects_the_other_allocator() {
-        let asked = std::env::var("VICTORY_ALLOC").ok().as_deref() == Some("mimalloc");
+        let asked = std::env::var("VICTORY_ALLOC").ok().as_deref() != Some("system");
         assert_eq!(super::asked_for_mimalloc(), asked);
     }
 }
