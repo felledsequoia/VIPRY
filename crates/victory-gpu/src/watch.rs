@@ -31,6 +31,8 @@ use std::ops::{Bound, RangeBounds};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, RwLock};
 
+// `VICTORY_PAGE_ASK`.
+mod page_ask;
 mod ask_noreset;
 mod ask_ranges;
 // `VICTORY_PLACEHOLDER_MAP`.
@@ -3363,6 +3365,13 @@ fn readable_view(at: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_READONLY, PAGE_READWRITE, VirtualQuery,
     };
+    // A page Windows has in memory that can be shared and read is a view's, and is read at the next
+    // try either way; of any other the region says.
+    if page_ask::page_ask()
+        && let Some((PAGE_READONLY | PAGE_READWRITE, true)) = page_ask::page_protection(at)
+    {
+        return true;
+    }
     // SAFETY: plain data filled in by the query.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
@@ -3903,6 +3912,17 @@ pub(crate) fn install() {
 
 /// Whether `at` is committed read-write memory now.
 fn writable(at: usize) -> bool {
+    use windows_sys::Win32::System::Memory::PAGE_READWRITE;
+    if page_ask::page_ask()
+        && let Some((protection, _)) = page_ask::page_protection(at)
+    {
+        return protection == PAGE_READWRITE;
+    }
+    writable_region(at)
+}
+
+/// [`writable`], by the region `at` lies in.
+fn writable_region(at: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery,
     };
