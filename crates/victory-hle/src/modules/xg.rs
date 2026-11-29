@@ -635,6 +635,37 @@ extern "system" fn unused(this: This) -> HRESULT {
     E_NOTIMPL
 }
 
+/// `GetResourceSizeBytes`: as `GetResourceLayout`'s size.
+extern "system" fn size_bytes(this: This) -> u64 {
+    computer(this).texture.size
+}
+
+/// `GetResourceBaseAlignmentBytes`: as `GetResourceLayout`'s alignment.
+extern "system" fn alignment_bytes(this: This) -> u64 {
+    computer(this).texture.alignment
+}
+
+/// `GetMipLevelOffsetBytes(plane, mip)`: where the mip's first element is,
+/// from the texture's start. 0 if there is no such mip.
+extern "system" fn mip_offset(this: This, plane: u32, mip: u32) -> u64 {
+    let Some(p) = computer(this).texture.planes.get(plane as usize) else {
+        return 0;
+    };
+    match p.layout.offset(mip, 0, 0, 0) {
+        Ok(at) => p.offset + at,
+        Err(e) => {
+            tracing::warn!(?e, plane, mip, "mip outside its texture");
+            0
+        }
+    }
+}
+
+/// `IsTiledResource`: the D3D12-style description has no tiled flag, so
+/// these are never tiled resources.
+extern "system" fn is_tiled(_: This) -> bool {
+    false
+}
+
 /// Past the methods we know: a newer title's.
 extern "system" fn beyond<const SLOT: usize>(_: This) -> HRESULT {
     tracing::warn!(
@@ -653,16 +684,16 @@ static VTABLE: Vtable = Vtable([
     add_ref as *const (),   // 0x00
     release as *const (),   // 0x08
     layout as *const (),    // 0x10
-    unused as *const (),    // 0x18 size
-    unused as *const (),    // 0x20 alignment
-    unused as *const (),    // 0x28 mip offset
+    size_bytes as *const (), // 0x18 size
+    alignment_bytes as *const (), // 0x20 alignment
+    mip_offset as *const (), // 0x28 mip offset
     element_offset as *const (), // 0x30
     unused as *const (),    // 0x38 element coordinate
     copy_into as *const (), // 0x40
     copy_from as *const (), // 0x48
     tiling as *const (),    // 0x50
     unused as *const (),    // 0x58 view descriptor
-    unused as *const (),    // 0x60 tiled resource?
+    is_tiled as *const (), // 0x60 tiled resource?
     beyond::<0x68> as *const (),
     beyond::<0x70> as *const (),
     beyond::<0x78> as *const (),
