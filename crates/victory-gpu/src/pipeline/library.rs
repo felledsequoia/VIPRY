@@ -643,10 +643,24 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
 /// A pipeline's name in the library: the hash of what its host
 /// description holds.
 pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> String {
+    let parts = [kind.as_bytes(), root].into_iter().chain(code.iter().copied()).chain([state.as_bytes()]);
+    // One contiguous input lets BLAKE3 hash several short shader chunks in
+    // parallel; the bytes hashed are the same as streamed, so the names are
+    // too. Large pipeline descriptions keep the streaming path.
+    let size = parts.clone().try_fold(0usize, |n, p| n.checked_add(8)?.checked_add(p.len()));
     let mut h = blake3::Hasher::new();
-    for part in [kind.as_bytes(), root].into_iter().chain(code.iter().copied()).chain([state.as_bytes()]) {
-        h.update(&(part.len() as u64).to_le_bytes());
-        h.update(part);
+    if let Some(size) = size.filter(|&n| n <= 8 * blake3::CHUNK_LEN) {
+        let mut frame = Vec::with_capacity(size);
+        for part in parts {
+            frame.extend_from_slice(&(part.len() as u64).to_le_bytes());
+            frame.extend_from_slice(part);
+        }
+        h.update(&frame);
+    } else {
+        for part in parts {
+            h.update(&(part.len() as u64).to_le_bytes());
+            h.update(part);
+        }
     }
     h.finalize().to_hex()[..32].to_owned()
 }
