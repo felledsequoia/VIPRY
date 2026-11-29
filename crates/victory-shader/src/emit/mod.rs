@@ -105,6 +105,7 @@ mod own_bits;
 mod permlane_tests;
 mod rect;
 mod sampler;
+mod sample_mask;
 mod shader;
 mod threading;
 #[cfg(windows)]
@@ -130,10 +131,11 @@ pub use bitcode::census;
 pub use sampler::StaticSampler;
 pub use lower::{code_table_tail, host_settings, set_host_max_wave, set_host_rdna};
 pub use rect::rect_list_gs;
+pub use sample_mask::{PixelMask, position_row, with_pixel_mask};
 pub use shader::{
     LAUNCH_SPACE, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, MESH_PAYLOAD_BYTES, ROOT_CBV_SPACE, mesh_launch, mesh_payload_bytes, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
-    SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
-    constants_raw, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
+    SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_PIXEL_MASK, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
+    constants_raw, quad_place, quad_pixels, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
 
 /// The loop limit without an override: 2^20.
@@ -1140,7 +1142,10 @@ fn emit_program_plain(
         EarlyDepth::Off => Some(1),
         EarlyDepth::Exports => Some(2),
     };
-    if let Some(n) = counted {
+    // A masked twin is the same program once more: not counted again.
+    if let Some(n) = counted
+        && sample_mask::current().is_none()
+    {
         EARLY_DEPTH_COUNTS[n].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let wave_size = l.wave_size;

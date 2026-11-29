@@ -62,6 +62,7 @@ pub(super) use lds_first::TEST_LDS_FIRST_INIT;
 pub(super) use lds_bounds::TEST_LDS_BOUNDS;
 mod code_table;
 pub use code_table::code_table_tail;
+mod sample_mask;
 
 /// How an interpolation evaluates an input channel.
 #[derive(Debug, Clone, Copy)]
@@ -2764,6 +2765,11 @@ impl<'a> Lower<'a> {
         self.cur = self.s.entry;
         self.find_sections();
         self.inputs()?;
+        if self.s.pixel
+            && let Some(mask) = super::sample_mask::current()
+        {
+            sample_mask::apply(&mut self, mask).map_err(|w| unsupported(0, w))?;
+        }
         if let Some(mesh) = self.s.mesh {
             self.mesh_prologue(mesh).map_err(|w| unsupported(0, w))?;
             self.block[order[0]] = Some(self.cur);

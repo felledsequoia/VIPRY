@@ -25,6 +25,7 @@ use crate::object::This;
 use crate::pipeline::host::HostPipeline;
 
 mod bvh_self_copy;
+mod sample_mask;
 
 /// Shader interface metadata shared by every pipeline variant and draw.
 pub(crate) struct TablePlan {
@@ -492,6 +493,9 @@ fn argument_copies(first: &std::sync::Arc<crate::shadow::Shadow>) -> Vec<(u64, I
 #[derive(Default)]
 pub(crate) struct State {
     pipeline: usize,
+    /// The pixels of each 2x2 quad the title's sample mask keeps, when it
+    /// leaves some out; draws then take their pipeline's masked twin.
+    pixel_mask: Option<u32>,
     /// View heap, sampler heap.
     heaps: [usize; 2],
     graphics: Vec<Root>,
@@ -1665,6 +1669,10 @@ impl State {
         if kind == USER_MEMORY_BASE {
             return memory.map_or(0, |m| m.base);
         }
+        // The pixels of each quad a masked pixel shader keeps.
+        if kind == victory_shader::emit::USER_PIXEL_MASK {
+            return self.mask_word();
+        }
         // All of every group, unless the dispatch says otherwise.
         if kind == victory_shader::emit::USER_DISPATCH_THREADS_X {
             return 0;
@@ -1788,7 +1796,7 @@ impl State {
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
         }
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.graphics_pipeline() else {
             return false;
         };
         if p.compute || p.mesh != mesh {

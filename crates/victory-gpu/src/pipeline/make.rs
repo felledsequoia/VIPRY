@@ -33,6 +33,9 @@ use std::time::{Duration, Instant};
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
+mod sample_mask;
+pub(super) use sample_mask::masked_ready;
+
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
     pub(super) shaders: Vec<Arc<Shader>>,
@@ -211,6 +214,7 @@ impl Pending {
         for s in &shaders {
             key.update(s.stage.as_bytes());
             key.update(s.hash.as_bytes());
+            sample_mask::update_key(&mut key, s);
         }
         key.update(graphics.as_ref().map(|g| g.describe()).unwrap_or_default().as_bytes());
         let scene_input = scene_input(&shaders);
@@ -1247,6 +1251,8 @@ mod tests {
             ambient: None,
             program: None,
             stock: OnceLock::new(),
+            mask: None,
+            masked_twins: Mutex::new(Vec::new()),
             translated: OnceLock::from(Some(super::super::Translated {
                 threads: None,
                 used: vec![],

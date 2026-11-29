@@ -26,6 +26,7 @@ mod barrier_need;
 mod smart_barriers;
 #[cfg(windows)]
 pub(crate) mod thin;
+mod sample_mask;
 
 const ALLOCATOR_IIDS: [Iid; 4] = [
     guid(
@@ -2446,12 +2447,11 @@ const fn newer_slot(slot: usize) -> usize {
 
 /// Methods only newer titles' lists have. 0x490: the enhanced barrier
 /// `(group count, groups)`, with 16-byte groups `(type, count, barriers)`
-/// and 40-byte buffer barriers (title+0x95e0 builds them). 0x470 `(u64)`,
-/// called from the title's state flush with its result unused.
-/// shortcut: 0x470's purpose is unknown; ignored until a title shows it
-/// matters.
+/// and 40-byte buffer barriers (title+0x95e0 builds them). 0x470:
+/// `OMSetSampleMaskX(u64)`, called from the title's state flush
+/// ([`sample_mask::sample_mask_x`]). 0x4a0: [`allocate_upload`].
 const NEWER_METHODS: [(usize, *const ()); 3] = [
-    (142, ignored_state as *const ()),
+    (142, sample_mask::sample_mask_x as *const ()),
     (146, barrier_groups as *const ()),
     (148, allocate_upload as *const ()),
 ];
@@ -2490,6 +2490,14 @@ static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    #[test]
+    fn the_sample_mask_is_slot_142_of_newer_lists() {
+        let ours = sample_mask::sample_mask_x as *const ();
+        assert_eq!(0x470 / 8, 142);
+        assert_eq!(NEWER_LIST_FUNCTIONS.0[142], ours);
+        assert!(LIST_FUNCTIONS.0.iter().all(|&f| f != ours));
+    }
 
     #[test]
     fn every_inline_command_falls_back_to_the_table() {
