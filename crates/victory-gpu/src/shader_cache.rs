@@ -143,11 +143,13 @@ fn build() -> [u8; 32] {
             // must not hide the switch.
             "VICTORY_SAMPLE_MASK",
         ] {
+            // Only a switch that is set: a name added to this list for a new
+            // switch, left unset, keeps every translation cached before it
+            // (each such name had made a new build translate them all again).
+            let Some(value) = std::env::var_os(name) else { continue };
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
-            if let Some(value) = std::env::var_os(name) {
-                bytes.extend_from_slice(value.as_encoded_bytes());
-            }
+            bytes.extend_from_slice(value.as_encoded_bytes());
             bytes.push(0);
         }
         // So is whether pixel programs keep the console's early depth test
