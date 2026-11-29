@@ -953,7 +953,7 @@ impl Launch {
                 let name = super::library::name(
                     "mesh payload",
                     &r.root_blob,
-                    &[&code_bytes(&ms), &code_bytes(&ps)],
+                    &[code_bytes(&ms), code_bytes(&ps)],
                     &r.describe,
                 );
                 let none = D3D12_SHADER_BYTECODE::default();
@@ -1279,7 +1279,7 @@ impl HostPipeline {
                 CS: code(0),
                 ..Default::default()
             };
-            let name = super::library::name("compute", &root_blob, &[&code_bytes(&code(0))], "");
+            let name = super::library::name("compute", &root_blob, &[code_bytes(&code(0))], "");
             let made = super::library::pipeline(
                 &name,
                 // SAFETY: the description points at live data.
@@ -1345,11 +1345,11 @@ impl HostPipeline {
                     super::library::name(
                         "mesh launched",
                         &root_blob,
-                        &[&code_bytes(&code(0)), &code_bytes(&code(1)), crate::launch::bytes()],
+                        &[code_bytes(&code(0)), code_bytes(&code(1)), crate::launch::bytes()],
                         &state,
                     )
                 } else {
-                    super::library::name("mesh payload", &root_blob, &[&code_bytes(&code(0)), &code_bytes(&code(1))], &state)
+                    super::library::name("mesh payload", &root_blob, &[code_bytes(&code(0)), code_bytes(&code(1))], &state)
                 };
                 mesh_pipeline(&host.device, &root, amplification, code(0), code(1), &mesh_state, depth_bounds, &name)
             };
@@ -1461,13 +1461,13 @@ impl HostPipeline {
             Some(gs) => super::library::name(
                 "graphics rectangles",
                 &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1)), &gs[..]],
+                &[code_bytes(&code(0)), code_bytes(&code(1)), &gs[..]],
                 &state,
             ),
             None => super::library::name(
                 "graphics",
                 &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1))],
+                &[code_bytes(&code(0)), code_bytes(&code(1))],
                 &state,
             ),
         };
@@ -1732,13 +1732,15 @@ fn mesh_pipeline(
     }
 }
 
-/// The bytes of shader code (none for an absent stage).
-fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
+/// The bytes of shader code (none for an absent stage), borrowed: a name is
+/// hashed from them with no copy of every stage's code.
+fn code_bytes<'a>(code: &'a D3D12_SHADER_BYTECODE) -> &'a [u8] {
     if code.pShaderBytecode.is_null() {
-        return Vec::new();
+        return &[];
     }
-    // SAFETY: a translation's own bytes, alive while its shader is.
-    unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }.to_vec()
+    // SAFETY: a translation's own bytes, alive while its shader is, which
+    // outlives every use of the description they are named in.
+    unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }
 }
 
 fn root_signature(
