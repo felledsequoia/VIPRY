@@ -55,6 +55,8 @@ elsewhere names its source and author.
 - **[PastiiJay/klbf-lab](https://github.com/PastiiJay/klbf-lab)**: DXIL shader
   optimizations.
 - **[readmet3xt-lab/foxhound](https://github.com/readmet3xt-lab/foxhound)**.
+- **[cyberclanker/victory-rhi](https://github.com/cyberclanker/victory-rhi)**:
+  layer 1, the title's descriptor functions tell the heap sync what they wrote.
 - **[DexNom/VIctory](https://github.com/DexNom/VIctory)**: ray tracing fixes,
   cube gradients, sparse textures.
 - **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**
