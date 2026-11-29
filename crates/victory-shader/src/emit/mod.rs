@@ -122,6 +122,9 @@ mod size_tests;
 mod valu_tests;
 #[cfg(all(test, windows))]
 mod waterfall_tests;
+mod wide_fallback;
+#[cfg(all(test, windows))]
+mod wide_fallback_tests;
 #[cfg(all(test, windows))]
 mod wave64_tests;
 mod wave;
@@ -615,7 +618,10 @@ pub fn emit(
     io: &io::Io,
     res: &resource::Resources,
 ) -> Result<HostShader, ShaderError> {
-    emit_with_paired(c, native, p, st, io, res, paired_compute_enabled())
+    let paired = paired_compute_enabled();
+    let first = emit_with_paired(c, native, p, st, io, res, paired);
+    // (a program that would be dropped, once more with the wave-wide form: `VICTORY_WAVE_WIDE_FALLBACK=1`)
+    wide_fallback::or_wide(first, || emit_with_paired(c, native, p, st, io, res, paired))
 }
 
 fn emit_with_paired(
@@ -753,7 +759,7 @@ fn emit_with_paired(
             )
             || matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 128)
                 && c.digest == [0x50, 0xcf, 0x28, 0x32, 0x8b, 0x58, 0x05, 0x3d, 0xa8, 0x9a, 0x8d, 0xa0, 0x1a, 0xa1, 0x23, 0xc6];
-        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
+        let wide_on = wide_fallback::active() || wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
         // for the driver compute route are checked by widen().
