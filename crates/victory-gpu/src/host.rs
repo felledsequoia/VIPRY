@@ -2255,7 +2255,7 @@ fn free_all_spares() -> u64 {
     ALIVE[3].fetch_sub(count, Ordering::Relaxed);
     ALIVE[4].fetch_sub(bytes, Ordering::Relaxed);
     let mut uploads = Vec::new();
-    for spare in &UPLOAD_SPARE {
+    for spare in [upload_pool::uploads(), upload_pool::shared()] {
         let mut spare = spare.lock().unwrap_or_else(|e| e.into_inner());
         bytes += spare.bytes;
         spare.bytes = 0;
