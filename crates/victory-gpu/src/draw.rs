@@ -25,6 +25,7 @@ use crate::object::This;
 use crate::pipeline::host::HostPipeline;
 
 mod bvh_self_copy;
+mod early_skip;
 mod fresh_bits;
 mod sample_mask;
 
@@ -2999,7 +3000,7 @@ impl State {
             BAKED_MS.fetch_add(began.elapsed().as_millis() as u64, Ordering::Relaxed);
             return;
         }
-        let budget = if first && early_ms > 0 {
+        let budget = if first && early_ms > 0 && !early_skip::skip(host, frame) {
             (early_ms, 64 << 20)
         } else {
             return;
