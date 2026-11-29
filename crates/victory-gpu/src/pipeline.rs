@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::object::{self, E_INVALIDARG, HRESULT, Iid, Object, PIPELINE, Table, This, guid};
 use crate::resource::PAGEABLE_IIDS;
 
+#[cfg(windows)]
+pub(crate) mod samplers;
 mod sample_mask;
 pub(crate) use sample_mask::host_pipeline_masked;
 
@@ -374,6 +376,7 @@ fn translate(container: &[u8], mask: Option<victory_shader::emit::PixelMask>) ->
         Some(mask) => crate::shader_cache::host_shader_masked(container, mask)?,
         None => crate::shader_cache::host_shader(container)?,
     };
+    samplers::know(&host.static_samplers);
     let stores = programs.is_empty() || programs.iter().any(stores);
     let threads = programs.iter().find_map(|p| match &p.io {
         victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => Some(cs.threads),
@@ -1132,6 +1135,7 @@ pub(crate) fn library_removal_note() -> String {
 /// early, in `dir` (a folder of the cache) across runs.
 #[cfg(windows)]
 pub fn use_pipeline_cache(dir: std::path::PathBuf) {
+    samplers::use_folder(dir.clone());
     library::use_pipeline_cache(dir);
     // pipelines from pieces are matched against the stock hash lists through the book of earlier
     // runs, whose index is built on a worker from here, ahead of the title's first call

@@ -364,8 +364,11 @@ pub fn keys(dir: &Path) -> Vec<String> {
 /// (two cards can share one driver and not its cache).
 pub fn fingerprint() -> String {
     let host = crate::host::host();
+    // Pipelines made with the static samplers in another order are not the driver's to find.
+    let mut translation = crate::shader_cache::translation().to_vec();
+    translation.extend(super::samplers::order());
     fingerprint_of(
-        &crate::shader_cache::translation(),
+        &translation,
         host.as_ref().map(|h| h.driver()),
         host.as_ref().and_then(|h| h.adapter_id()),
     )
@@ -454,6 +457,7 @@ pub fn parse_bad_keys(text: &str, fingerprint: &str) -> HashSet<String> {
 /// The translations of earlier runs are in `dir` (the pipeline library is
 /// not used: what is made here is the driver's to keep).
 pub fn use_translations(dir: PathBuf) {
+    super::samplers::use_folder(dir.with_file_name("pipelines"));
     crate::shader_cache::use_shader_cache(dir);
 }
 
