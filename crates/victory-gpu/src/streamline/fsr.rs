@@ -32,6 +32,7 @@ use windows::core::Interface;
 use super::{Library, plan};
 
 pub(crate) mod camera;
+pub(crate) mod files;
 
 const GET_VERSIONS: u64 = 4;
 const OVERRIDE_VERSION: u64 = 5;
@@ -375,15 +376,10 @@ pub(crate) fn ml_active() -> bool {
     ML_ACTIVE.load(Acquire)
 }
 
-/// `VICTORY_FIDELITYFX_DIR`, or a `fidelityfx` folder beside our exe.
+/// The folder with AMD's DLLs ([`files`]: `VICTORY_FIDELITYFX_DIR`, the data folder's `ffx`, beside
+/// our exe, the game folder).
 pub(crate) fn dir_from_env() -> PathBuf {
-    match std::env::var_os("VICTORY_FIDELITYFX_DIR").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|d| d.join("fidelityfx")))
-            .unwrap_or_else(|| PathBuf::from("fidelityfx")),
-    }
+    files::find()
 }
 
 /// Loads AMD's DLLs from `dir` (signatures checked first); whether they are in.
@@ -396,6 +392,7 @@ pub(crate) fn init(dir: &Path) -> bool {
         }
         Err(why) => {
             tracing::warn!(folder = %dir.display(), "FSR 3 frame generation: {why}; it stays off");
+            files::note_missing(dir);
             false
         }
     }

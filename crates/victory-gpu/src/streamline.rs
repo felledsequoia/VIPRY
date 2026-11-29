@@ -1257,6 +1257,11 @@ pub fn verify_signature(path: &Path) -> Result<(), String> {
     unsafe { WinVerifyTrust(std::ptr::null_mut(), &mut action, (&raw mut data).cast()) };
     if code == 0 {
         Ok(())
+    } else if fsr::files::under_wine() {
+        // Wine has no Windows root certificates to check AMD's or NVIDIA's signature against; the
+        // files are the ones the user put there by hand.
+        tracing::warn!(file = %path.display(), code = format_args!("{:#x}", code as u32), "signature not verifiable under Wine; loading the file anyway");
+        Ok(())
     } else {
         Err(format!("{} is not validly signed ({:#x})", path.display(), code as u32))
     }
