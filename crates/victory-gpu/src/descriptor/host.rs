@@ -354,7 +354,7 @@ pub(crate) fn show_after() -> bool {
 
 /// Whether a title slot that would show a texture made while submissions
 /// begun before it may still run shows it only once those have finished
-/// (`VICTORY_SHOW_NEW_LATER=1`; off: at once, as before). Also an A/B switch
+/// (on by default; `VICTORY_SHOW_NEW_LATER=0`: at once, as before). Also an A/B switch
 /// in diag builds (`VICTORY_AB`).
 ///
 /// Ported from Belobug/VIctory-Belobug-AMD 4cd2d13 and 91018a5, where it is
@@ -373,7 +373,7 @@ pub(crate) fn show_new_later() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SHOW_NEW_LATER").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SHOW_NEW_LATER").is_none_or(|v| v != "0"))
 }
 
 /// Slots [`show_new_later`] holds back now: heap, slot, record. (A slot
