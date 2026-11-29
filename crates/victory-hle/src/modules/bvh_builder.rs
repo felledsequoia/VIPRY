@@ -39,6 +39,8 @@ use std::time::{Duration, Instant};
 use victory_loader::{ImportResolver, Provenance, Resolution};
 use victory_pe::ImportSymbol;
 
+mod prefill;
+
 /// The DLL the title imports the builder from (it ships beside the
 /// executable and is mapped like it).
 pub const BUILDER_DLL: &str = "XboxBvhBuilder.dll";
@@ -464,6 +466,9 @@ fn extents(this: *mut c_void, batch: *const BatchedDesc, count: u32) {
         // SAFETY: the title's own function, as the title calls it (no stream
         // description in any call seen), on a copy of the title's inputs.
         unsafe { std::mem::transmute::<*const (), Prebuild>(sizes)(this, &raw const build.inputs, std::ptr::null(), &raw mut needs) };
+        if let Some(fact) = slot {
+            prefill::write_if_enabled(fact.dest, needs.result);
+        }
         victory_gpu::structure_extent(build.dest, needs.result);
         if build.scratch != 0 {
             // (An update has a scratch size of its own; the larger covers both.)
