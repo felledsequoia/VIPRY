@@ -99,6 +99,7 @@ pub(crate) fn clear(pool: &Mutex<Spare<Chunk>>) {
             return;
         }
         spare.bytes = 0;
+        spare.low = 0;
         std::mem::take(&mut spare.kept)
     };
     drop(freed);

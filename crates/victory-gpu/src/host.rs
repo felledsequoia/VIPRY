@@ -465,6 +465,7 @@ fn sweep() {
         crate::shadow::window_card_spare::clear();
     }
     crate::pool::room(vram);
+    spare_trim::tick();
     crate::pipeline::trim_library();
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();
@@ -2030,17 +2031,20 @@ fn scratch_pool() -> bool {
 pub(super) struct Spare<T> {
     pub(super) kept: Vec<(T, u64)>,
     pub(super) bytes: u64,
+    /// The fewest bytes kept since the last [`spare_trim`].
+    pub(super) low: u64,
 }
 
 impl<T> Spare<T> {
     pub(super) const fn new() -> Self {
-        Spare { kept: Vec::new(), bytes: 0 }
+        Spare { kept: Vec::new(), bytes: 0, low: 0 }
     }
 
     /// A kept thing of `size` bytes, the one given last.
     pub(super) fn take(&mut self, size: u64) -> Option<T> {
         let at = self.kept.iter().rposition(|(_, s)| *s == size)?;
         self.bytes -= size;
+        self.low = self.low.min(self.bytes);
         Some(self.kept.remove(at).0)
     }
 
@@ -2131,6 +2135,7 @@ fn trim_spare_chunks() {
             return;
         }
         spare.bytes = 0;
+        spare.low = 0;
         std::mem::take(&mut spare.kept)
     };
     let count = freed.len() as u64;
@@ -4034,6 +4039,7 @@ fn late_line(frames: f64) {
     crate::cbv_shadow::log(frames);
     prelude_pool::log();
     allocator_trim::log();
+    spare_trim::log();
     crate::watch::port_guard_line(frames);
     crate::picked::log(frames);
     #[cfg(feature = "diagnostics")]
@@ -4085,6 +4091,7 @@ mod settle_room;
 mod send;
 mod send_part;
 mod prelude_pool;
+mod spare_trim;
 mod mapped_wave;
 pub(crate) mod allocator_trim;
 mod upq;
