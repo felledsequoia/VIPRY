@@ -797,6 +797,10 @@ pub(crate) fn sync_line(frames: f64) {
             moved as f64 / frames,
             lost as f64 / frames
         );
+        let [staged, listed, other] = [0, 1, 2].map(|i| host::OFF16[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
+        tracing::info!(
+            "of those off 16 bytes, per frame: {staged:.1} in a thread's staging slot and {listed:.1} in its list views' heap (VICTORY_RAW_TWIN_LISTED=0: those null, as before) had their descriptor moved, {other:.1} elsewhere were left null"
+        );
     }
     let [pages, looked, mirrored, micros, tabled, later, waited] = [0, 1, 2, 3, 4, 5, 6].map(|i| SYNCED[i].swap(0, std::sync::atomic::Ordering::Relaxed));
     let split = [0, 1, 2, 3, 4].map(|i| SYNC_SPLIT[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64);

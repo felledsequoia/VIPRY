@@ -4869,7 +4869,7 @@ fn buffer_srv(
                     .CreateShaderResourceView(&shadow.buffer, Some(&desc), twin);
                 shadow.buffer.GetGPUVirtualAddress() + first * 4
             };
-            if by > 0 && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr) && move_raw(twin, start, count.saturating_mul(4), by)) {
+            if by > 0 && !(own_unseen_slot(twin) && move_raw(twin, start, count.saturating_mul(4), by)) {
                 TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 null_buffer_view(twin);
             }
@@ -4993,7 +4993,7 @@ fn buffer_uav(
                     .CreateUnorderedAccessView(&shadow.buffer, None::<&ID3D12Resource>, Some(&desc), twin);
                 shadow.buffer.GetGPUVirtualAddress() + first * 4
             };
-            if by > 0 && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr) && move_raw(twin, start, count.saturating_mul(4), by)) {
+            if by > 0 && !(own_unseen_slot(twin) && move_raw(twin, start, count.saturating_mul(4), by)) {
                 TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 null_buffer_view(twin);
             }
@@ -7599,6 +7599,7 @@ impl ListViews {
                 .ok()?;
             let step = host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
             let start = heap.GetCPUDescriptorHandleForHeapStart().ptr;
+            LIST_VIEWS_RANGE.set((start, start + step * Self::SLOTS as usize));
             Some(ListViews { recording: 0, heap, step, start, made: Default::default() })
         }
     }
@@ -7611,6 +7612,41 @@ impl ListViews {
 
 thread_local! {
     static LIST_VIEWS: std::cell::RefCell<Option<ListViews>> = const { std::cell::RefCell::new(None) };
+    /// Where this thread's [`ListViews`] heap lies (first slot, past the last), to be
+    /// read without borrowing `LIST_VIEWS` (it is asked while a view is made into it).
+    static LIST_VIEWS_RANGE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Raw twins of views off 16 bytes since the last line of the log: moved in this
+/// thread's staging slot, moved in its list views' heap, left null elsewhere.
+pub(crate) static OFF16: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// Whether the raw twin at `at` of a view that begins `by` bytes past a multiple of 16
+/// may have its descriptor moved there ([`move_raw`]): it is in a heap of this thread's
+/// own that the card does not see, the staging slot or, new, the heap a list's views are
+/// made in (`VICTORY_RAW_TWIN_LISTED=0`: only the staging slot, as before; a twin in
+/// the list views' heap was made null then).
+///
+/// Why: the title puts per-draw blocks at ring positions, so a block begins on 16 bytes
+/// in one frame and 8 bytes past in the next, and a shader that reads it as raw bytes
+/// read zeros in the frames it did not: culling passes that find nothing, trees and
+/// palms gone for single frames. The boat's log: "755.8 that do not begin on 16 bytes
+/// (631.1 null)" a frame. After crossducking/RAZDA4A-XEN 75333d7b (its `LIST_VIEWS_RANGE`
+/// and `is_cpu_staged_slot`), which names it its fix for foliage, trees and props; the
+/// same gap is what Project Neptune VI's `VICTORY_RAW_TWIN_OFF16` is for on other cards.
+fn own_unseen_slot(at: D3D12_CPU_DESCRIPTOR_HANDLE) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if staged(false, 1).is_some_and(|s| s.ptr == at.ptr) {
+        OFF16[0].fetch_add(1, Relaxed);
+        return true;
+    }
+    let (start, end) = LIST_VIEWS_RANGE.get();
+    if start != 0 && at.ptr >= start && at.ptr < end && crate::toggled!("VICTORY_RAW_TWIN_LISTED") {
+        OFF16[1].fetch_add(1, Relaxed);
+        return true;
+    }
+    OFF16[2].fetch_add(1, Relaxed);
+    false
 }
 
 /// The view the record `words` names, as this thread made it for `recording`.
