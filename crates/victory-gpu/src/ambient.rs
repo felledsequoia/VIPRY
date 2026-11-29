@@ -55,6 +55,8 @@ use windows::core::s;
 
 use crate::host::{HostList, host};
 
+mod nan_guard;
+
 /// Programs of the title the stand-in follows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Role {
@@ -209,7 +211,7 @@ fn shade() -> [f32; 2] {
     })
 }
 
-const SOURCE: &str = r#"
+const SOURCE: &str = concat!(r#"
 #define RS "RootConstants(num32BitConstants=12, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
 #define CX 64
 #define CY 36
@@ -331,7 +333,9 @@ void clear_air(uint3 at : SV_DispatchThreadID) {
     float far = float(at.z) / float(d);
     float cap = air * lerp(dot(cells[CELLS].rgb, LUMA), dot(seen_there, LUMA), far);
     float3 c = scattered[at];
-    float has = dot(c, LUMA);
+"#,
+    nan_guard::clear!(),
+r#"    float has = dot(c, LUMA);
     if (has > cap) scattered[at] = c * (cap / has);
 }
 #endif
@@ -499,7 +503,7 @@ void raise(uint3 at : SV_DispatchThreadID) {
     }
 }
 #endif
-"#;
+"#,);
 
 /// Bytes of the cells' buffer and of the points'.
 const CELLS: u64 = 64 * 36;
