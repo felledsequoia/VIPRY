@@ -94,7 +94,10 @@ mod filter3d_tests;
 mod intersect_tests;
 #[cfg(all(windows, any(test, feature = "host")))]
 pub mod host;
+mod lds_exact;
 mod lds_flags;
+#[cfg(test)]
+mod lds_exact_tests;
 mod loops_wave;
 use loops_wave::emit_program;
 mod lower;
@@ -818,6 +821,32 @@ fn emit_with_paired(
                 report(if exact { "local waves (idiom)" } else { "local waves (APPROXIMATE)" }, &local);
                 if done(&local) {
                     return local.map(|(shader, _)| shader);
+                }
+            }
+        }
+        // Off unless asked for (`VICTORY_LDS_EXACT=1`): the lane-branch regions of LDS that need
+        // no order between the halves ([`lds_exact`]), in the forms above that translated them
+        // whole, each also as the allocation idiom's local waves. Before the approximate forms.
+        if lds_exact::switch() {
+            let mut bases: Vec<(&str, &ir::Program, &structure::Structured, &io::Io, &resource::Resources)> = Vec::new();
+            for (name, f) in &forms {
+                if let Some((p, st, io, res)) = f {
+                    bases.push((name, p, st, io, res));
+                }
+            }
+            bases.push(("as it is", p, st, io, res));
+            for (name, p, st, io, res) in bases {
+                let whole = lds_exact::with_exact(|| emit_program(c, native, p, st, io, res));
+                report(&format!("exact LDS regions, {name}"), &whole);
+                if done(&whole) {
+                    return whole.map(|(shader, _)| shader);
+                }
+                if local_on && !exact_only && lds_exact::with_exact(|| idiom(p, st)) {
+                    let local = lds_exact::with_exact(|| lower::with_local_waves(|| emit_program(c, native, p, st, io, res)));
+                    report(&format!("exact LDS regions, local waves (idiom), {name}"), &local);
+                    if done(&local) {
+                        return local.map(|(shader, _)| shader);
+                    }
                 }
             }
         }

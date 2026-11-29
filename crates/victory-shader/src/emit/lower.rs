@@ -67,6 +67,7 @@ pub(super) use loop_wave::{loop_branches, set_needs};
 pub(super) use lds_loop::TEST_LDS_LOOP_ATOMICS;
 #[cfg(test)]
 pub(super) use lds_first::TEST_LDS_FIRST_INIT;
+use super::lds_exact;
 #[cfg(test)]
 pub(super) use lds_bounds::TEST_LDS_BOUNDS;
 mod code_table;
@@ -767,6 +768,9 @@ pub(super) fn wave_local(p: &Program, st: &Structured) -> Result<(), (usize, &'s
             Fields::Buffer { data, .. } if name.contains("_atomic_") || name.contains("_store_") => {
                 data.iter().copied().collect()
             }
+            // (an LDS atomic: the counter of a reservation in group-shared memory; known in the
+            // last forms, `lds_exact`)
+            Fields::Ds { data, .. } if !name.starts_with("ds_read") && super::lds_exact::on() => data.clone(),
             _ => Vec::new(),
         };
         let kinds: Vec<Wave> = ops.iter().map(|o| of(kind, val(o))).collect();
@@ -855,19 +859,32 @@ pub(super) fn wave_local(p: &Program, st: &Structured) -> Result<(), (usize, &'s
                 if *c == Wave::Base { Wave::Base } else { Wave::Prefix }
             }
             // the reservation: the first lane adds its wave's total to a shared counter
-            (_, [Wave::Total(op)]) if name.contains("_atomic_") => {
-                let want = match op {
-                    Op::AddU => "buffer_atomic_add",
-                    Op::MinU => "buffer_atomic_umin",
-                    Op::MaxU => "buffer_atomic_umax",
-                    Op::MinI => "buffer_atomic_smin",
-                    Op::MaxI => "buffer_atomic_smax",
-                    Op::Or => "buffer_atomic_or",
-                    Op::And => "buffer_atomic_and",
-                    Op::Xor => "buffer_atomic_xor",
+            (_, [Wave::Total(op)])
+                if name.contains("_atomic_") || matches!(inst.fields, Fields::Ds { .. }) && super::lds_exact::on() =>
+            {
+                let lds = matches!(inst.fields, Fields::Ds { .. });
+                let want = match (lds, op) {
+                    (false, Op::AddU) => "buffer_atomic_add",
+                    (false, Op::MinU) => "buffer_atomic_umin",
+                    (false, Op::MaxU) => "buffer_atomic_umax",
+                    (false, Op::MinI) => "buffer_atomic_smin",
+                    (false, Op::MaxI) => "buffer_atomic_smax",
+                    (false, Op::Or) => "buffer_atomic_or",
+                    (false, Op::And) => "buffer_atomic_and",
+                    (false, Op::Xor) => "buffer_atomic_xor",
+                    (true, Op::AddU) => "ds_add_u32",
+                    (true, Op::MinU) => "ds_min_u32",
+                    (true, Op::MaxU) => "ds_max_u32",
+                    (true, Op::MinI) => "ds_min_i32",
+                    (true, Op::MaxI) => "ds_max_i32",
+                    (true, Op::Or) => "ds_or_b32",
+                    (true, Op::And) => "ds_and_b32",
+                    (true, Op::Xor) => "ds_xor_b32",
                     _ => "",
                 };
-                if name != want || !first_mask(firsts, inst.read(Reg::S(EXEC))) {
+                // (with or without the old value back)
+                let called = name.replacen("_rtn", "", 1);
+                if called != want || !first_mask(firsts, inst.read(Reg::S(EXEC))) {
                     return Err(TOTAL);
                 }
                 reserved = true;
@@ -1143,6 +1160,7 @@ fn lds_meetings(
     st: &Structured,
     all: &[bool],
     unordered: &HashSet<(usize, usize)>,
+    threads: [u32; 3],
 ) -> Option<Vec<(bool, bool)>> {
     let n = st.exits.len();
     let succ = |b: usize| -> Vec<usize> {
@@ -1192,9 +1210,18 @@ fn lds_meetings(
             }
         }
     }
+    let mut single: Vec<bool> = Vec::new();
     // A region that reads and writes LDS is still taken when it only raises flags.
     for r in (0..n).filter(|&r| reads[r] && writes[r]).collect::<Vec<_>>() {
         let blocks: Vec<usize> = (0..n).filter(|&b| !all[b] && find(&mut region, b) == r).collect();
+        // one thread's region, or one whose reads and writes cannot meet: no order to keep
+        // (`lds_exact`)
+        if super::lds_exact::on() && single.is_empty() {
+            single = super::lds_exact::single_thread_blocks(p, st, threads);
+        }
+        if super::lds_exact::exact_region(p, &blocks, &single, LOCAL_WAVES.get()).is_ok() {
+            continue;
+        }
         if !(super::lds_flags::enabled() && super::lds_flags::lds_flag_region(p, st, &blocks)) {
             return None;
         }
@@ -1816,7 +1843,7 @@ impl<'a> Lower<'a> {
                             })
                         });
                         let mut lds_ok = !(s.lds_dwords > 0 && group > 32) || ok;
-                        if !lds_ok && let Some(meet) = lds_meetings(p, x.st, &all, &lds_order.unordered) {
+                        if !lds_ok && let Some(meet) = lds_meetings(p, x.st, &all, &lds_order.unordered, cs.threads) {
                             lds_meet = Some((all.clone(), meet));
                             lds_ok = true;
                         }
@@ -1838,7 +1865,13 @@ impl<'a> Lower<'a> {
                                 // lanes 32..63 are the other host wave: masks, lane reads and lane
                                 // numbers go through two exchange dwords past the program's LDS
                                 exchange = Some((s.lds_dwords, group <= 32, all));
-                                s.lds_dwords += 2 * group.div_ceil(64);
+                                // (each host wave on its own, `with_local_waves`, gives and takes
+                                // nothing through LDS: with `lds_exact`, no dwords where a program
+                                // with all of D3D12's 32 KiB of its own has not got them)
+                                let waves = group.div_ceil(64);
+                                if !(lds_exact::on() && LOCAL_WAVES.get()) || s.lds_dwords + 2 * waves < HOST_LDS_DWORDS {
+                                    s.lds_dwords += 2 * waves;
+                                }
                             }
                         }
                     }
@@ -1872,7 +1905,7 @@ impl<'a> Lower<'a> {
                         why.push("LDS in a group over 32");
                         match all_lane_blocks(x.st) {
                             None => why.push("an indirect exit"),
-                            Some(all) if lds_meetings(p, x.st, &all, &lds_order.unordered).is_none() => {
+                            Some(all) if lds_meetings(p, x.st, &all, &lds_order.unordered, cs.threads).is_none() => {
                                 why.push("an LDS read and write in one lane-branch region")
                             }
                             Some(_) => {}
@@ -1884,8 +1917,14 @@ impl<'a> Lower<'a> {
             }
             if wave == 32 && x.native.wave64 {
                 // console threads go to host waves in the order the waves take them (`wave_base`)
-                halves = Some(s.lds_dwords);
-                s.lds_dwords += 1;
+                // (a 1-D group whose LDS fills all of D3D12's 32 KiB has no dword for the counter:
+                // its console threads are taken from the flat id, `lds_exact`)
+                if lds_exact::switch() && s.lds_dwords >= HOST_LDS_DWORDS && cs.threads[1] == 1 && cs.threads[2] == 1 {
+                    halves = Some(lds_exact::NO_COUNTER);
+                } else {
+                    halves = Some(s.lds_dwords);
+                    s.lds_dwords += 1;
+                }
                 if PAIR_MEETINGS.get() && group > 64 && group % 64 == 0 && (split_lds || exchange.is_some()) {
                     // a counter per console wave, then two exchange buffers of four dwords each
                     pairs = Some(s.lds_dwords);

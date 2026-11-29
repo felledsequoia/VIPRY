@@ -26,6 +26,9 @@ pub(super) fn on() -> bool {
 /// The first console thread of this host wave, with the counter in `slot`.
 pub(super) fn wave_base(l: &mut Lower<'_>) -> Option<V> {
     let slot = l.halves.or(l.ticket)?;
+    if slot == super::super::lds_exact::NO_COUNTER {
+        return None;
+    }
     if let Some(v) = l.wave_base {
         return Some(v);
     }
