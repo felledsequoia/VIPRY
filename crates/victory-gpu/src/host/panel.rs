@@ -23,7 +23,7 @@ use super::font::{colours, glyph};
 use super::{Host, HostList, transition};
 
 /// How often the numbers change.
-const EVERY: Duration = Duration::from_millis(500);
+pub(super) const EVERY: Duration = Duration::from_millis(500);
 
 /// A character's dots, and with the space beside and below it.
 const GLYPH: (u32, u32) = (5, 7);
@@ -111,12 +111,12 @@ fn painted(lines: &[String], scale: u32, colours: [&[u8]; 2], pitch: usize) -> V
 /// The counters read for it. They grow, and go back to 0 with the frame-rate
 /// line (right behind a look of ours).
 #[derive(Clone, Copy, Default)]
-struct Counters([u64; COUNTERS]);
+pub(super) struct Counters([u64; COUNTERS]);
 
-const COUNTERS: usize = 11;
+pub(super) const COUNTERS: usize = 11;
 
 impl Counters {
-    fn now() -> Counters {
+    pub(super) fn now() -> Counters {
         use super::{CARD_CLOCK_US, COPY_BACK, PREPARING};
         #[cfg(feature = "diagnostics")]
         let recording = crate::copystat::peek(crate::copystat::C::RecordNs);
@@ -139,7 +139,7 @@ impl Counters {
     }
 
     /// What came since `before`, per frame.
-    fn since(self, before: Counters, frames: f64) -> [f64; COUNTERS] {
+    pub(super) fn since(self, before: Counters, frames: f64) -> [f64; COUNTERS] {
         let mut out = [0.0; COUNTERS];
         for (i, out) in out.iter_mut().enumerate() {
             let (was, is) = (before.0[i], self.0[i]);

@@ -24,6 +24,14 @@ use victory_gpu::keybinds::control as bind;
 
 #[cfg(windows)]
 mod auto_a;
+// F1's CONTROLS and MOUSE AND KEYBOARD: which devices the title is given, and the mouse and keys read as a pad.
+mod controls;
+pub(crate) use controls::{Controls, controls, pads_only};
+#[cfg(windows)]
+pub(crate) mod mnk;
+// A pad's buttons move F1's menu (`VICTORY_MENU_PAD`).
+#[cfg(windows)]
+mod menu_pad;
 // PS5 pads (DualSense, DualSense Edge) read straight from HID, USB or Bluetooth (from AnyXboxX's VIctory copy).
 #[cfg(any(windows, test))]
 mod dualsense;
@@ -182,6 +190,11 @@ const BOUND_BUTTONS: [(usize, u32); 14] = [
 /// The stand-in pad for the keys held: each control's key as the F1 menu
 /// has it now (read at every poll, so a change there shows at once).
 fn fallback(keys: &[KeyState]) -> PadState {
+    // MOUSE AND KEYBOARD: the bindings file's reading of the mouse and keys instead.
+    #[cfg(windows)]
+    if let Some(state) = mnk::sample() {
+        return state;
+    }
     // 1 while the control's key is held
     let on = |control: usize| {
         let vk = victory_gpu::keybinds::key(control);
@@ -556,11 +569,15 @@ impl State {
     ) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
+        // Pads only (F1's CONTROLS): no mouse and no keyboard device, so the title shows its
+        // controller prompts.
+        let pads_only = pads_only();
+        let mouse = mouse.filter(|_| !pads_only);
         self.update(devices, MOUSE, mouse.map(Value::Mouse), now, &mut events);
         if one_pad {
             let pad = pads.into_iter().flatten().fold(fallback(&keys), merged);
             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
-            self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+            self.update(devices, KEYBOARD, (!pads_only).then(|| Value::Keys(keys)), now, &mut events);
             return events;
         }
         let any_pad = pads.iter().any(Option::is_some);
@@ -569,7 +586,7 @@ impl State {
         }
         let fallback = (!any_pad).then(|| Value::Pad(fallback(&keys)));
         self.update(devices, FALLBACK, fallback, now, &mut events);
-        self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+        self.update(devices, KEYBOARD, (!pads_only).then(|| Value::Keys(keys)), now, &mut events);
         events
     }
 
@@ -1336,6 +1353,7 @@ mod host {
     pub(super) struct Host {
         empty_until: [Option<Instant>; PADS],
         mouse: MouseState,
+        menu_pad: super::menu_pad::MenuPad,
         /// The input snapshot for this poll and the HID connection owning each slot.
         pads: [Option<PadState>; PADS],
         hid_slots: [Option<u64>; PADS],
@@ -1371,14 +1389,44 @@ mod host {
             Some(super::apply_mouse_sample(&mut self.mouse, delta, buttons, menu_open))
         }
         fn pad(&mut self, slot: usize) -> Option<PadState> {
+            // CONTROLS KEYBOARD: the title has no host pad.
+            if super::controls() == super::Controls::Keyboard {
+                return None;
+            }
             // XInput first; HID PS5 pads take the slots XInput leaves free (`VICTORY_DUALSENSE`: 0 off, 1 both).
+            // CONTROLS DUALSENSE: HID pads only. MOUSE AND KEYBOARD owns the first pad's place:
+            // no XInput pad plays then (the menu may still read one, below).
             if slot == 0 {
-                let xinput = std::array::from_fn(|slot| self.xinput(slot));
-                self.pads = super::dualsense::slots(
-                    super::dualsense::mode(),
-                    xinput,
-                    &mut self.hid_slots,
-                    super::dualsense::pads,
+                let mnk = super::mnk::enabled();
+                let dualsense_only = super::controls() == super::Controls::DualSense;
+                let xinput = if dualsense_only || mnk { [None; PADS] } else { std::array::from_fn(|slot| self.xinput(slot)) };
+                let mode = if dualsense_only { super::dualsense::Mode::Both } else { super::dualsense::mode() };
+                let previous_hid = self.hid_slots[0];
+                self.pads = super::dualsense::slots(mode, xinput, &mut self.hid_slots, super::dualsense::pads);
+                // F1 moved by the first pad (`VICTORY_MENU_PAD`); its actions are keys of F1's menu,
+                // and the buttons that did them are not the title's.
+                let menu = victory_gpu::settings_pad_mode();
+                // XInput and HID can trade slot zero without an empty sample in between.
+                if menu != victory_gpu::SettingsPadMode::Off && previous_hid != self.hid_slots[0] {
+                    self.menu_pad.disconnected(victory_gpu::settings_pad_key);
+                }
+                let mut menu_only;
+                let input = if mnk && menu != victory_gpu::SettingsPadMode::Off && self.pads[0].is_none() {
+                    // never enters the title's snapshot
+                    menu_only = self.xinput(0);
+                    &mut menu_only
+                } else {
+                    &mut self.pads[0]
+                };
+                self.menu_pad.filter(
+                    input,
+                    menu,
+                    || {
+                        let (open, pending) = victory_gpu::settings_pad_capture();
+                        (focused(), open, pending)
+                    },
+                    Instant::now,
+                    victory_gpu::settings_pad_key,
                 );
             }
             #[allow(unused_mut)]
@@ -1401,8 +1449,11 @@ mod host {
         }
 
         fn keys(&mut self) -> Vec<KeyState> {
-            // The F1 settings menu takes the keyboard while it is shown.
-            if victory_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+            // The F1 settings menu takes the keyboard while it is shown; CONTROLS GAMEPAD and
+            // DUALSENSE give the title no keyboard.
+            if matches!(super::controls(), super::Controls::Gamepad | super::Controls::DualSense)
+                || victory_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed)
+            {
                 return Vec::new();
             }
             let mut down = scripted();
@@ -1432,6 +1483,9 @@ mod host {
         }
 
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
+            if matches!(super::controls(), super::Controls::Keyboard | super::Controls::DualSense) {
+                return;
+            }
             let speeds = XINPUT_VIBRATION {
                 wLeftMotorSpeed: low,
                 wRightMotorSpeed: high,

@@ -4359,8 +4359,11 @@ mod front_plan;
 mod front_wait;
 mod lean;
 mod refresh_once;
+mod advisor;
 mod menu;
 mod menu_about;
+mod menu_binds;
+pub use menu::{settings_pad_capture, settings_pad_key};
 mod pacing;
 mod panel;
 mod place;
@@ -10627,6 +10630,8 @@ struct Presenter {
     panel: panel::Panel,
     /// The F1 settings menu.
     menu: menu::Menu,
+    /// WHAT LIMITS FPS (F2).
+    advisor: advisor::Advisor,
     /// Whether our own swap chain was made to show frames as soon as they
     /// are presented. Its flags must be kept by `ResizeBuffers`.
     tearing: bool,
@@ -11497,6 +11502,7 @@ impl Host {
                 crate::popwatch::take(&self.device, list, texture)
             };
             p.panel.draw(self, copy, &back, (width, height), format);
+            p.advisor.draw(self, copy, &back, (width, height), format);
             p.menu.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
@@ -11595,6 +11601,7 @@ impl Host {
             showing.next("the frame meter");
             p.panel.frame(p.meter.line_due());
             p.menu.frame();
+            p.advisor.frame();
             p.meter.frame(p.hwnd);
             showing.end();
             #[cfg(feature = "diagnostics")]
@@ -11696,6 +11703,7 @@ impl Host {
                 composer: None,
                 panel: panel::Panel::new(),
                 menu: menu::Menu::new(),
+                advisor: advisor::Advisor::new(),
                 tearing,
                 presents_tearing: tearing,
             })

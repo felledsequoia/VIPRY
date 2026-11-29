@@ -38,6 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 
 use super::font::{colours, glyph};
 use super::menu_about as about;
+use super::menu_binds as binds;
 use crate::keybinds::{self, BINDS};
 use super::{Host, HostList, transition};
 
@@ -68,6 +69,13 @@ const ON_UNSET: &[(&str, &str)] = &[("1", "ON"), ("", "OFF")];
 const UNSET_ON: &[(&str, &str)] = &[("", "OFF"), ("1", "ON")];
 /// A switch that is on unless it is "0" (`wc_skip`): saved as unset for on.
 const ON_DEFAULT: &[(&str, &str)] = &[("", "ON"), ("0", "OFF")];
+/// The setting that turns MFG Unlocker on (on unless "0"), and the one that forces 3x DLSS frame
+/// generation on an RTX 40 card through it.
+const MFG: &str = "VICTORY_MFG_UNLOCKER";
+const FORCE_MFG: &str = "VICTORY_FORCE_MFG_RTX40";
+/// The line under MOUSE AND KEYBOARD that opens the list of key bindings (`menu_binds`): a setting
+/// of one value, never saved.
+const BINDS_ROW: &str = "VICTORY_MENU_KEY_BINDINGS";
 const STAGES: &[(&str, &str)] = &[("2", "2"), ("1", "1"), ("0", "0 OFF")];
 
 /// The settings, in the order of trustno1-coder/VIctory-NVIDIA's F1 menu where we have the
@@ -75,14 +83,28 @@ const STAGES: &[(&str, &str)] = &[("2", "2"), ("1", "1"), ("0", "0 OFF")];
 /// The first value of each is what the launcher starts with.
 #[rustfmt::skip]
 const ITEMS: &[Item] = &[
+    // At the top: what holds the frame rate back, and what helps (`advisor`; F2).
+    Item { var: "VICTORY_ADVISOR", label: "WHAT LIMITS FPS (F2)", values: &[("0", "OFF"), ("1", "ON")], live: true },
     // The launcher's own choices.
     Item { var: "VICTORY_MENU_DLSS", label: "DLSS", values: &[("quality", "QUALITY"), ("balanced", "BALANCED"), ("performance", "PERFORMANCE"), ("dlaa", "DLAA (NATIVE)"), ("off", "OFF")], live: false },
     Item { var: "VICTORY_MENU_FRAMEGEN", label: "FRAME GENERATION", values: &[("0", "OFF"), ("2", "2X"), ("3", "3X"), ("4", "4X"), ("5", "5X"), ("6", "6X (MOST)")], live: false },
+    // DLSS Frame Generation where it runs (RTX 40 and later), else AMD's FSR 3 (2X only).
+    Item { var: "VICTORY_MENU_FG_TYPE", label: "FRAME GEN TYPE", values: &[("auto", "AUTO"), ("dlss", "DLSS"), ("fsr", "FSR 3 (OLDER CARDS)"), ("fsr4", "FSR 4 (EXPERIMENTAL)")], live: false },
+    // Someone else's mod, not ours: its files are put in place by hand under Linux (`menu_about`).
+    Item { var: MFG, label: "MFG UNLOCKER (MOD, RTX 20/30)", values: ON_DEFAULT, live: false },
+    Item { var: FORCE_MFG, label: "FORCE 3X ON RTX 40 (MOD)", values: UNSET_ON, live: false },
     Item { var: "VICTORY_MENU_FPS", label: "FRAME RATE CAP", values: &[("1000", "NONE"), ("120", "120"), ("60", "60"), ("30", "30 (THE GAME)")], live: false },
     Item { var: "VICTORY_FPS_LINE", label: "FPS AT THE TOP", values: &[("1", "ON"), ("0", "OFF")], live: true },
     Item { var: "VICTORY_PANEL", label: "STATS PANEL (F3)", values: &[("0", "OFF"), ("1", "ON")], live: true },
     Item { var: "VICTORY_FULLSCREEN", label: "FULLSCREEN (NO BORDER)", values: UNSET_ON, live: false },
+    // CONTROLS: which devices the game is given (`gameinput::controls`); F1 itself is moved by a pad
+    // unless MENU WITH CONTROLLER is off.
+    Item { var: "VICTORY_CONTROLS", label: "CONTROLS", values: &[("", "AUTO"), ("keyboard", "KEYBOARD"), ("gamepad", "GAMEPAD"), ("dualsense", "DUALSENSE (NATIVE)")], live: false },
+    Item { var: "VICTORY_MENU_PAD", label: "MENU WITH CONTROLLER", values: &[("", "L3+R3 OPENS, PAD MOVES"), ("menu", "PAD MOVES (F1 OPENS)"), ("0", "OFF")], live: false },
     Item { var: "VICTORY_MOUSE_CAPTURE", label: "MOUSE CAPTURE", values: UNSET_ON, live: false },
+    // Keys and sensitivity in bindings.ini next to the settings file (`crate::mnk_bindings`).
+    Item { var: "VICTORY_MNK", label: "MOUSE AND KEYBOARD", values: &[("", "OFF (PADS)"), ("1", "ON")], live: false },
+    Item { var: BINDS_ROW, label: "KEY BINDINGS", values: &[("", "ENTER OPENS")], live: false },
     Item { var: "VICTORY_IME_ENGLISH", label: "ENGLISH KEYBOARD", values: UNSET_ON, live: false },
     Item { var: "VICTORY_MENU_CONSOLE", label: "CONSOLE", values: &[("series-x", "SERIES X"), ("series-s", "SERIES S (FASTER)")], live: false },
     Item { var: "VICTORY_MENU_RES", label: "SERIES X PICTURE", values: &[("1440", "2560X1440"), ("1080to1440", "1080P TO 1440P"), ("4k", "3840X2160"), ("wide", "5120X1440 (32:9)"), ("ultrawide", "3440X1440 (21:9)")], live: false },
@@ -274,6 +296,20 @@ fn keys() -> &'static Mutex<Vec<u16>> {
     })
 }
 
+/// Whether F1 is open, and whether a controller action is queued ahead of the frame that applies
+/// it (never here: this menu reads its keys at once).
+pub fn settings_pad_capture() -> (bool, bool) {
+    (crate::SETTINGS_MENU_OPEN.load(Ordering::Relaxed), false)
+}
+
+/// A controller action from GameInput's pad sampler (`gameinput::menu_pad`): a key of this menu,
+/// F1 (open or close) or one of the arrows, Enter and Esc. `None`: the pad went; nothing is held.
+pub fn settings_pad_key(key: Option<u16>) {
+    if let Some(vk) = key {
+        keys().lock().unwrap_or_else(|e| e.into_inner()).push(vk);
+    }
+}
+
 /// The box's size in pixels.
 const fn size(scale: u32) -> (u32, u32) {
     ((COLUMNS * CELL.0 + 2 * RIM) * scale, (LINES * CELL.1 + 2 * RIM) * scale)
@@ -383,6 +419,8 @@ pub(super) struct Menu {
     failed: bool,
     /// The control (a place in `BINDS`) waiting for its new key.
     capturing: Option<usize>,
+    /// The list of mouse and keyboard bindings, while KEY BINDINGS has it open.
+    binds: Option<binds::Binds>,
 }
 
 /// Lines of the menu: the settings, the keys, then the actions.
@@ -407,7 +445,7 @@ impl Menu {
             crate::SETTINGS_MENU_OPEN.store(true, Ordering::Relaxed);
         }
         let values: Vec<String> = ITEMS.iter().map(|i| from_env(i, get(i.var))).chain(BINDS.iter().map(|b| get(b.var))).collect();
-        Menu { started: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, buffers: None, failed: false, capturing: None }
+        Menu { started: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, buffers: None, failed: false, capturing: None, binds: None }
     }
 
     fn open() -> bool {
@@ -415,13 +453,17 @@ impl Menu {
     }
 
     fn lines(&self) -> Vec<String> {
+        if let Some(b) = &self.binds {
+            return self.bind_lines(b);
+        }
         let total = TOTAL;
         let first = self.at.saturating_sub(ROWS / 2).min(total.saturating_sub(ROWS));
-        let mut out = vec![
-            "SETTINGS                       F1 OR ESC CLOSES".to_owned(),
-            "UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT".to_owned(),
-            String::new(),
-        ];
+        let (title, help) = match crate::settings_pad_mode() {
+            crate::SettingsPadMode::StickShortcut => ("SETTINGS       F1/ESC OR L3+R3 OR B/CIRCLE CLOSES", "D-PAD/ARROWS PICK OR CHANGE   A/CROSS OR ENTER SELECTS"),
+            crate::SettingsPadMode::MenuOnly => ("SETTINGS       F1/ESC OR B/CIRCLE CLOSES", "D-PAD/ARROWS PICK OR CHANGE   A/CROSS OR ENTER SELECTS"),
+            crate::SettingsPadMode::Off => ("SETTINGS                       F1 OR ESC CLOSES", "UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT"),
+        };
+        let mut out = vec![title.to_owned(), help.to_owned(), String::new()];
         for row in first..(first + ROWS).min(total) {
             let cursor = if row == self.at { '>' } else { ' ' };
             let line = if let Some(item) = ITEMS.get(row) {
@@ -444,6 +486,16 @@ impl Menu {
         }
         out.push(String::new());
         out.extend(self.about().iter().map(|l| (*l).to_owned()));
+        out.push(if self.note.is_empty() { "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned() } else { self.note.chars().take(COLUMNS as usize).collect() });
+        out.push(REPO.to_owned());
+        out
+    }
+
+    /// The list KEY BINDINGS opens, in the box's lines.
+    fn bind_lines(&self, b: &binds::Binds) -> Vec<String> {
+        let mut out = binds::list(b, ROWS, COLUMNS as usize, crate::settings_pad_mode() != crate::SettingsPadMode::Off);
+        out.push(String::new());
+        out.extend(binds::ABOUT.iter().map(|l| (*l).to_owned()));
         out.push(if self.note.is_empty() { "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned() } else { self.note.chars().take(COLUMNS as usize).collect() });
         out.push(REPO.to_owned());
         out
@@ -540,6 +592,7 @@ impl Menu {
             "VICTORY_MENU_FRAMEGEN" => crate::streamline::set_framegen(value.parse().unwrap_or(0)),
             "VICTORY_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
             "VICTORY_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
+            "VICTORY_ADVISOR" => super::advisor::shown().store(value == "1", Ordering::Relaxed),
             _ => {}
         }
     }
@@ -680,6 +733,13 @@ impl Menu {
     /// A frame was presented: the keys pressed since the last one.
     pub(super) fn frame(&mut self) {
         let pressed = std::mem::take(&mut *keys().lock().unwrap_or_else(|e| e.into_inner()));
+        // a binding waiting for its key hears it between key presses of the menu
+        if let Some(b) = self.binds.as_mut()
+            && let Some(note) = binds::hear(b, COLUMNS as usize)
+        {
+            self.note = note;
+            self.changed = true;
+        }
         if pressed.is_empty() {
             return;
         }
@@ -702,8 +762,18 @@ impl Menu {
             if vk & CAPTURED != 0 {
                 continue;
             }
+            // Esc in the key bindings: a wait for a key ends, else back to the settings.
+            if open && vk == VK_ESCAPE && let Some(b) = self.binds.as_mut() {
+                if b.waiting.take().is_none() {
+                    self.binds = None;
+                }
+                self.note.clear();
+                self.changed = true;
+                continue;
+            }
             if vk == VK_F1 || (open && vk == VK_ESCAPE) {
                 crate::SETTINGS_MENU_OPEN.store(!open && vk == VK_F1, Ordering::Relaxed);
+                self.binds = None;
                 self.note.clear();
                 self.changed = true;
                 continue;
@@ -717,7 +787,21 @@ impl Menu {
             if confirmed {
                 self.note.clear();
             }
+            if let Some(b) = self.binds.as_mut() {
+                if binds::key(b, vk, &mut self.note, COLUMNS as usize) {
+                    self.binds = None;
+                }
+                self.changed = true;
+                continue;
+            }
             match vk {
+                VK_RETURN if ITEMS.get(self.at).is_some_and(|i| i.var == BINDS_ROW) => match binds::Binds::open() {
+                    Some(b) => {
+                        self.binds = Some(b);
+                        self.note.clear();
+                    }
+                    None => binds::OFF.clone_into(&mut self.note),
+                },
                 VK_UP => self.at = (self.at + total - 1) % total,
                 VK_DOWN => self.at = (self.at + 1) % total,
                 VK_LEFT if self.at < ITEMS.len() => self.change_and_save(self.at, -1),
@@ -844,7 +928,7 @@ mod tests {
 
     #[test]
     fn every_line_fits_and_every_character_has_a_picture() {
-        let mut menu = Menu { values: vec![String::new(); ITEMS.len() + BINDS.len()], started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None };
+        let mut menu = Menu { values: vec![String::new(); ITEMS.len() + BINDS.len()], started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None, binds: None };
         menu.started = menu.values.clone();
         for at in 0..TOTAL {
             menu.at = at;
@@ -872,7 +956,7 @@ mod tests {
 
     #[test]
     fn values_cycle_both_ways() {
-        let mut menu = Menu { values: ITEMS.iter().map(|i| i.values[0].0.to_owned()).chain(BINDS.iter().map(|_| String::new())).collect(), started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None };
+        let mut menu = Menu { values: ITEMS.iter().map(|i| i.values[0].0.to_owned()).chain(BINDS.iter().map(|_| String::new())).collect(), started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None, binds: None };
         menu.started = menu.values.clone();
         let n = ITEMS[0].values.len();
         for _ in 0..n {
@@ -885,7 +969,7 @@ mod tests {
 
     #[test]
     fn every_key_name_and_note_has_a_picture() {
-        let mut menu = Menu { values: vec![String::new(); ITEMS.len() + BINDS.len()], started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None };
+        let mut menu = Menu { values: vec![String::new(); ITEMS.len() + BINDS.len()], started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None, binds: None };
         menu.started = menu.values.clone();
         // each usable key on the longest label, and the note it leaves
         for vk in (0..=0xFF_u8).filter(|&vk| keybinds::usable(vk)) {
@@ -922,7 +1006,7 @@ mod tests {
 
     #[test]
     fn the_box_is_as_tall_as_its_lines_and_ends_with_the_link() {
-        let mut menu = Menu { values: vec![String::new(); ITEMS.len() + BINDS.len()], started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None };
+        let mut menu = Menu { values: vec![String::new(); ITEMS.len() + BINDS.len()], started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None, binds: None };
         menu.started = menu.values.clone();
         for at in 0..TOTAL {
             menu.at = at;

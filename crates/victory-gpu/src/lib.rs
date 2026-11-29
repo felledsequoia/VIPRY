@@ -73,6 +73,32 @@ mod host;
 /// The F1 settings menu is shown (`host/menu.rs`): the title gets no keyboard meanwhile
 /// (read by the input module).
 pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Counts the times F1's KEY BINDINGS wrote the mouse and keyboard bindings file: the input
+/// module reads the file again when it changes.
+pub static MNK_BINDINGS_CHANGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Where the mouse and keyboard bindings file is.
+pub mod mnk_bindings;
+#[cfg(windows)]
+pub use host::{settings_pad_capture, settings_pad_key};
+/// Controller access to the in-process settings menu (`VICTORY_MENU_PAD`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsPadMode {
+    Off,
+    /// The pad moves in the menu once it is open (F1 or Esc opens it).
+    MenuOnly,
+    /// As above, and both stick clicks together open and close it.
+    StickShortcut,
+}
+
+/// The mode, read once: on unless `VICTORY_MENU_PAD=0` (`menu`: without the stick-click shortcut).
+pub fn settings_pad_mode() -> SettingsPadMode {
+    static MODE: std::sync::OnceLock<SettingsPadMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_MENU_PAD").as_deref() {
+        Ok("0") => SettingsPadMode::Off,
+        Ok("menu") => SettingsPadMode::MenuOnly,
+        _ => SettingsPadMode::StickShortcut,
+    })
+}
 /// The keys of the keyboard's stand-in gamepad, which the F1 menu changes.
 pub mod keybinds;
 /// Where the F1 menu saves its settings, and how a start takes them back.
