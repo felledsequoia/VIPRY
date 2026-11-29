@@ -134,6 +134,7 @@ fn build() -> [u8; 32] {
             // The cheaper host forms of console float math change the code.
             "VICTORY_LEAN_MATH",
             "VICTORY_RT_MISS",
+            "VICTORY_RT_ON",
             "VICTORY_WATER_TILE_SLOTS",
             "VICTORY_NV_FLOAT",
             "VICTORY_SPLIT_LDS_COALESCE",

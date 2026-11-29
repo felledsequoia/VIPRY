@@ -1106,6 +1106,7 @@ mod make;
 mod overflow_room;
 #[cfg(windows)]
 mod panic_done;
+mod rt_on;
 #[cfg(windows)]
 mod spare;
 #[cfg(windows)]

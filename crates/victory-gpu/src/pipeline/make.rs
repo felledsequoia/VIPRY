@@ -89,6 +89,8 @@ fn leave_out() -> &'static [String] {
             .unwrap_or_default()
             .split(';')
             .filter(|p| !p.trim().is_empty())
+            // (`VICTORY_RT_ON=1` leaves the lists of ray-only passes unread.)
+            .filter(|p| super::rt_on::applies(p, super::rt_on::on()))
             .filter_map(|p| match std::fs::read_to_string(p.trim()) {
                 Ok(text) => Some(text),
                 Err(e) => {
@@ -142,7 +144,8 @@ fn water_light_left_out(shaders: &[Arc<Shader>]) -> bool {
 pub(super) fn builder_asked() -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
     *ASKED.get_or_init(|| {
-        ["VICTORY_BVH_BUILDER", "VICTORY_RT_NATIVE"]
+        super::rt_on::on()
+            || ["VICTORY_BVH_BUILDER", "VICTORY_RT_NATIVE"]
             .iter()
             .any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
     })

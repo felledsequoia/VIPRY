@@ -91,6 +91,7 @@ after it was given them as an unordered access view.
 
 | variable | does |
 |---|---|
+| `VICTORY_RT_ON=1` | master switch, off by default: builder runs (as `VICTORY_BVH_BUILDER=1`), resolve and ray-activation passes run, `VICTORY_RT_MISS` is ignored, the NaN scrub is on, and `VICTORY_LEAVE_OUT_FILE` lists named `rt_*` are not applied. Untested on a live run (not launched while the title was in use) |
 | `VICTORY_BVH_BUILDER=1` | the builder's stages run |
 | `VICTORY_BVH_FENCES=0` | no fences around the builder's buffer atomics (beloooo's 72e748ea has them too) |
 | `VICTORY_BVH_SIZES_WAIT=1` | submissions that ask for structures' sizes are waited for (off: no help, slow) |

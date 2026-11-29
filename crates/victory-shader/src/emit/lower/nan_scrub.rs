@@ -19,14 +19,14 @@
 
 use super::*;
 
-/// Whether `VICTORY_NAN_SCRUB=1`.
+/// Whether `VICTORY_NAN_SCRUB=1` (or `VICTORY_RT_ON=1`, which needs it).
 pub(super) fn nan_scrub() -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_SCRUB.get() {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_NAN_SCRUB").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NAN_SCRUB").is_some_and(|v| v == "1") || crate::emit::rt_on())
 }
 
 #[cfg(test)]

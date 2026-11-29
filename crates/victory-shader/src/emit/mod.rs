@@ -104,6 +104,7 @@ mod own_bits;
 #[cfg(all(test, windows))]
 mod permlane_tests;
 mod rect;
+mod rt_on;
 mod sampler;
 mod sample_mask;
 mod shader;
@@ -131,6 +132,7 @@ pub use bitcode::census;
 pub use sampler::StaticSampler;
 pub use lower::{code_table_tail, host_settings, set_host_max_wave, set_host_rdna};
 pub use rect::rect_list_gs;
+pub use rt_on::rt_on;
 pub use sample_mask::{PixelMask, position_row, with_pixel_mask};
 pub use shader::{
     LAUNCH_SPACE, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, MESH_PAYLOAD_BYTES, ROOT_CBV_SPACE, mesh_launch, mesh_payload_bytes, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
@@ -250,7 +252,7 @@ pub fn early_depth_counts() -> [u64; 3] {
 }
 
 /// Whether the ray-tracing node test answers "nothing hit" for every node
-/// (`VICTORY_RT_MISS=1`; off by default): a box node's four children are
+/// (`VICTORY_RT_MISS=1`; off by default, and ignored with `VICTORY_RT_ON=1`): a box node's four children are
 /// none and a triangle node is a miss, so every traversal ends at its root.
 ///
 /// For runs without the structure builder: the title's ray programs then
@@ -262,7 +264,7 @@ pub fn early_depth_counts() -> [u64; 3] {
 /// does).
 pub fn rt_miss() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RT_MISS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| rt_on::miss_with(rt_on(), std::env::var_os("VICTORY_RT_MISS").as_deref()))
 }
 
 /// Which of a translated program's group barriers wait for the whole
