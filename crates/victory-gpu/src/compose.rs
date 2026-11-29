@@ -11,7 +11,7 @@ use windows::core::{PCSTR, s};
 use crate::host::Host;
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(b0, num32BitConstants=6), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#define RS "RootConstants(b0, num32BitConstants=7), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 // The share of the screen width the interface may use (its aspect over the
 // output's): 0 leaves both planes full-frame exactly as before; below 1 the
 // interface is kept at its console aspect and the world keeps the bars.
@@ -19,7 +19,7 @@ const SOURCE: &str = r#"
 // gamma-space blend; 1 blends in linear light and writes PQ/Rec.2020.
 // Spaces: 0 gamma 2.2 / Rec.709, 1 linear scRGB (1.0 = 80 nits), 2 PQ / Rec.2020,
 // 3 linear Rec.709 with 1.0 = paper white (what an _SRGB view samples as).
-cbuffer Fit : register(b0) { float ui_fit; uint out_pq; uint base_space; uint over_space; float paper_nits; uint over_on; };
+cbuffer Fit : register(b0) { float ui_fit; uint out_pq; uint base_space; uint over_space; float paper_nits; uint over_on; float shadow_lift; };
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 SamplerState smooth_ : register(s0);
@@ -76,6 +76,12 @@ V vs(uint id : SV_VertexID) {
 [RootSignature(RS)]
 float4 ps(V v) : SV_Target {
     float4 s = scene.SampleLevel(smooth_, v.uv, 0);
+    // VICTORY_SHADOW_LIFT: dark scene pixels are raised in display space before the interface is
+    // blended; bright and saturated highlights keep their colour, opaque interface keeps its own.
+    if (shadow_lift > 0.0 && (out_pq == 0 || base_space == 0)) {
+        float dark = saturate(1.0 - 2.0 * max(s.r, max(s.g, s.b)));
+        s.rgb += shadow_lift * dark * dark;
+    }
     float2 ouv = v.uv;
     float inside = 1.0;
     if (ui_fit > 0.0 && ui_fit < 1.0) {
@@ -128,6 +134,22 @@ fn nan_clean() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_COMPOSE_NAN").is_none_or(|v| v != "0"))
 }
+
+/// Display-space lift of dark scene pixels before the interface is blended (`VICTORY_SHADOW_LIFT`,
+/// 0 to 0.3; F1 "GRAY SHADOW LIFT" shows it as a percentage of 0.3). Unset: [`DEFAULT_SHADOW_LIFT`]
+/// (on); `0`: none, the title's own output. Read at each composition so the F1 row acts at once.
+/// Reimplemented from trustno1-coder/VIctory-NVIDIA (GPL-3.0).
+pub(crate) fn shadow_lift() -> f32 {
+    std::env::var("VICTORY_SHADOW_LIFT")
+        .ok()
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(DEFAULT_SHADOW_LIFT)
+        .clamp(0.0, 0.3)
+}
+
+/// The lift when the switch is unset: 10 % of the largest.
+pub(crate) const DEFAULT_SHADOW_LIFT: f32 = 0.03;
 
 fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
     let source = format!("#define CLEAN {}\n{SOURCE}", u8::from(nan_clean()));
@@ -306,10 +328,11 @@ impl Composer {
             // 0 to leave the shader on its original path.
             let fit = ui_band(width, height).map_or(0.0, |(_, band)| band as f32 / width as f32);
             // (the same band maths places the series x interface draw.)
-            // the six constants of the shader's Fit block; all zero but the fit
+            // the seven constants of the shader's Fit block; all zero but the fit
             // with hdr off, which leaves the shader on its original path. with
             // hdr on and no interface plane the caller passes the base twice.
-            let constants: [u32; 6] = match hdr {
+            let lift = shadow_lift().to_bits();
+            let constants: [u32; 7] = match hdr {
                 Some(h) => [
                     fit.to_bits(),
                     1,
@@ -317,11 +340,12 @@ impl Composer {
                     h.over as u32,
                     h.paper_nits.to_bits(),
                     h.over_on as u32,
+                    lift,
                 ],
-                None => [fit.to_bits(), 0, 0, 0, 0, 0],
+                None => [fit.to_bits(), 0, 0, 0, 0, 0, lift],
             };
-            // SAFETY: the pointer is to six live u32, as many as the root signature declares.
-            list.SetGraphicsRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
+            // SAFETY: the pointer is to seven live u32, as many as the root signature declares.
+            list.SetGraphicsRoot32BitConstants(0, 7, constants.as_ptr().cast(), 0);
             list.SetGraphicsRootDescriptorTable(1, gpu);
             list.IASetPrimitiveTopology(
                 windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,

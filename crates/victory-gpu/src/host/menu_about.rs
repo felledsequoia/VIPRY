@@ -140,6 +140,11 @@ pub(super) fn item(var: &str) -> [&'static str; 3] {
             "NOT WAITED FOR. FEWER STALLS, A BLURRY TEXTURE FOR A",
             "MOMENT.",
         ],
+        "VICTORY_SHADOW_LIFT" => [
+            "BRIGHTENS DARK SCENE PIXELS BEFORE THE INTERFACE.",
+            "0% IS OFF, 100% IS THE MAXIMUM GRAY LIFT.",
+            "APPLIES LIVE AND SAVES WITHOUT RESTARTING.",
+        ],
         "VICTORY_PAINTED_EVERY" => [
             "TEXTURES THE GAME PAINTS AGAIN WITHOUT SAYING SO ARE",
             "LOOKED AT THIS OFTEN. OFTENER SHOWS CHANGES SOONER,",
