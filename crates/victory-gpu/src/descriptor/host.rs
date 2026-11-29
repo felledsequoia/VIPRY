@@ -255,8 +255,8 @@ pub(crate) struct HostHeap {
 pub(crate) static SPANS_QUICK: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// Whether a slot's write of no placed texture view leaves `placed` alone
-/// when the slot is not in it ([`HostHeap::spanned`]; `VICTORY_SPANS_QUICK=1`;
-/// off by default: its lock is taken for every write, as before).
+/// when the slot is not in it ([`HostHeap::spanned`]; on by default; `VICTORY_SPANS_QUICK=0`:
+/// its lock is taken for every write, as before).
 ///
 /// Ported from Belobug/VIctory-Belobug-AMD a284ca7 (on by default there).
 /// Every record the pass over records copied as bytes mirrors went by that
@@ -271,7 +271,7 @@ fn spans_quick() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SPANS_QUICK").is_some_and(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SPANS_QUICK").is_none_or(|v| v != "0"))
 }
 
 /// The spans of every view heap made ([`HostHeap::placed`]), for the
