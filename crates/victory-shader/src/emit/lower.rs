@@ -6052,7 +6052,7 @@ impl<'a> Lower<'a> {
             return Err("LDS the program does not allocate");
         }
         let a = self.vgprs(inst, addr.as_ref().ok_or("an LDS address")?, 1)?[0];
-        // shortcut: LDS addresses are taken as dword-aligned. With `VICTORY_LDS_BOUNDS=1` the
+        // shortcut: LDS addresses are taken as dword-aligned. Unless `VICTORY_LDS_BOUNDS=0` the
         // place is also checked against the title's size ([`Self::lds_place`]).
         let dword = |l: &mut Self, bytes: u32| -> (V, Option<V>) { l.lds_place(a, bytes) };
         let width = |n: &str| match n.rsplit('_').next() {

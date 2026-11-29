@@ -34,7 +34,7 @@ fn translate(native: &NativeProgram) -> HostShader {
     shader
 }
 
-/// `VICTORY_LDS_BOUNDS=1`: accesses past the title's shared memory read 0 and drop writes.
+/// `VICTORY_LDS_BOUNDS` (on unless 0): accesses past the title's shared memory read 0 and drop writes.
 #[test]
 fn lds_bounds_changes_the_translation_when_on_or_unset() {
     let native = lds_program();
@@ -46,7 +46,7 @@ fn lds_bounds_changes_the_translation_when_on_or_unset() {
     };
     let (off, on) = (with(false), with(true));
     assert_ne!(off.dxil, on.dxil);
-    assert_eq!(off.dxil, translate(&native).dxil, "unset is the same as off");
+    assert_eq!(on.dxil, translate(&native).dxil, "unset is the same as on");
 }
 
 /// `VICTORY_LDS_FIRST_INIT=1`: the group's first thread sets shared memory up even when its
