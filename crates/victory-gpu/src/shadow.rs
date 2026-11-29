@@ -6387,7 +6387,10 @@ pub(crate) fn by_address(start: u64, len: u64, fresh: bool) -> Option<Arc<Shadow
     let most = *MOST.get_or_init(|| {
         let mb = std::env::var("VICTORY_MEMORY_CARD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
         let budget = host.video_memory().map_or(0, |[budget, ..]| budget);
-        mb.map_or((4096 << 20).max(budget / 4), |mb| mb << 20)
+        mb.map_or_else(
+            || crate::card_mirror::most((4096 << 20).max(budget / 4), crate::residency::limited_host_ram(), budget),
+            |mb| mb << 20,
+        )
     });
     let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * 97);
     let (cpu, data) = card_cpu::cpu(len, || {

@@ -151,6 +151,7 @@ mod watch;
 mod texback;
 #[cfg(windows)]
 mod texback_spare;
+mod card_mirror;
 
 #[cfg(windows)]
 pub use host::on_failure;
