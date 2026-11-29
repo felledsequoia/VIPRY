@@ -4301,6 +4301,7 @@ mod front_wait;
 mod lean;
 mod refresh_once;
 mod menu;
+mod menu_about;
 mod pacing;
 mod panel;
 mod place;

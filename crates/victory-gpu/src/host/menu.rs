@@ -4,12 +4,15 @@
 //! shown the title sees no keyboard (`crate::SETTINGS_MENU_OPEN`, read by the
 //! input module); a pad still works.
 //!
-//! The settings are read once at start, so a change is saved to the file
-//! `VICTORY_MENU_FILE` names (`scripts\play-foxhound.ps1` sets it to
-//! `victory-settings.txt` in the repository's folder and applies it at every
-//! start) and takes effect at the next start; "SAVE AND RESTART" starts the
-//! launcher again (`VICTORY_MENU_PLAY`, with `VICTORY_MENU_ARGS`) and ends
-//! this run. The `VICTORY_MENU_...` settings are the launcher's own choices
+//! The settings are read once at start, so a change is saved at once (as well as by the save
+//! lines) to the file `crate::saved_settings::path` names (`VICTORY_MENU_FILE`, which
+//! `victory play` sets; else `victory-settings.txt` in `VICTORY_DATA_DIR`, as under Proton,
+//! where `victory run` puts it over the environment) and takes effect at the next start;
+//! "SAVE AND RESTART" starts the launcher again (`VICTORY_MENU_PLAY`, with `VICTORY_MENU_ARGS`)
+//! and ends this run, "SAVE AND CLOSE GAME" ends it, and "CLEAR SHADER CACHE" asks the next
+//! start to delete the cache's shaders and pipelines (`crate::saved_settings::request_clear`)
+//! and closes the game. A line picked says what it does in three lines under the list
+//! (`menu_about`). The `VICTORY_MENU_...` settings are the launcher's own choices
 //! (DLSS mode, frame generation, frame rate, console, picture size), which it
 //! turns into the layer's switches; the others are the switches themselves.
 //!
@@ -34,16 +37,21 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::font::{colours, glyph};
+use super::menu_about as about;
 use crate::keybinds::{self, BINDS};
 use super::{Host, HostList, transition};
 
 const GLYPH: (u32, u32) = (5, 7);
 const CELL: (u32, u32) = (6, 9);
+/// The mark before the line picked: a filled arrow, as `>` in the font is thin.
+const SELECTION_MARKER: [u8; GLYPH.1 as usize] = [0b10000, 0b11000, 0b11110, 0b11111, 0b11110, 0b11000, 0b10000];
 const COLUMNS: u32 = 60;
 /// Lines of the box: a title, a help line, a blank, the settings shown, a
-/// blank and a note.
+/// blank, what the line picked does (three lines), a note and the repository's link.
 const ROWS: usize = 20;
-const LINES: u32 = ROWS as u32 + 5;
+const LINES: u32 = ROWS as u32 + 9;
+/// The last line of the box: where the build this one is ported from comes from.
+const REPO: &str = "GITHUB.COM/PRIVACYDIED/VIPRY";
 const RIM: u32 = 4;
 const UPLOADS: usize = 4;
 
@@ -58,8 +66,12 @@ struct Item {
 
 const ON_UNSET: &[(&str, &str)] = &[("1", "ON"), ("", "OFF")];
 const UNSET_ON: &[(&str, &str)] = &[("", "OFF"), ("1", "ON")];
+/// A switch that is on unless it is "0" (`wc_skip`): saved as unset for on.
+const ON_DEFAULT: &[(&str, &str)] = &[("", "ON"), ("0", "OFF")];
 const STAGES: &[(&str, &str)] = &[("2", "2"), ("1", "1"), ("0", "0 OFF")];
 
+/// The settings, in the order of trustno1-coder/VIctory-NVIDIA's F1 menu where we have the
+/// row (its launcher, controller, frame-generation-mod and save-sharing rows are not here).
 /// The first value of each is what the launcher starts with.
 #[rustfmt::skip]
 const ITEMS: &[Item] = &[
@@ -89,16 +101,16 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_AMBIENT", label: "LIGHT ESTIMATE", values: &[("0.8", "0.8"), ("1", "1"), ("0.5", "0.5"), ("", "OFF")], live: false },
     Item { var: "VICTORY_AMBIENT_SPECULAR", label: "REFLECTION ESTIMATE", values: ON_UNSET, live: false },
     Item { var: "VICTORY_AMBIENT_AIR", label: "FOG CAP", values: &[("1.5", "1.5"), ("1", "1"), ("2", "2"), ("", "NONE")], live: false },
-    Item { var: "VICTORY_BVH_BUILDER", label: "RAY TRACING (SLOW, BROKEN)", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_BVH_BUILDER", label: "RAY TRACING", values: UNSET_ON, live: false },
     // The same builder, with the title's calls of it through `victory_hle::modules::bvh_builder`.
     Item { var: "VICTORY_RT_NATIVE", label: "RAY TRACING NATIVE (UNTESTED)", values: UNSET_ON, live: false },
     // Reflex by itself (`streamline::reflex`): its sleep and the frame's own markers. Needs DLSS or frame
     // generation on, which load Streamline.
     Item { var: "VICTORY_REFLEX", label: "REFLEX (UNTESTED)", values: &[("", "OFF"), ("on", "ON"), ("boost", "ON + BOOST")], live: false },
     Item { var: "VICTORY_WATER_LIGHT", label: "WATER LIGHT", values: &[("", "OFF (NO DARK BLOCKS)"), ("1", "ON (GREEN, DARK BLOCKS)")], live: false },
-    Item { var: "VICTORY_LEAVE_OUT", label: "HEAT HAZE AND DECAL DEFRAG", values: &[("02384a60fda6f2d0,731a39171b568298", "LEFT OUT"), ("", "RUN (SLOWER, SMEARS)")], live: false },
+    Item { var: "VICTORY_LEAVE_OUT", label: "FACE RELOCATION AND HEAT HAZE", values: &[("02384a60fda6f2d0,731a39171b568298", "LEFT OUT"), ("", "RUN (SLOWER, SMEARS)")], live: false },
     Item { var: "VICTORY_EARLY_DEPTH", label: "EARLY DEPTH TEST", values: ON_UNSET, live: false },
-    Item { var: "VICTORY_WC_NO_BACK", label: "SKIP BIG COPY-BACKS", values: ON_UNSET, live: false },
+    Item { var: "VICTORY_WC_NO_BACK", label: "SKIP BIG COPY-BACKS", values: ON_DEFAULT, live: false },
     Item { var: "VICTORY_SOFT_VIEWS", label: "SOFT VIEWS (NO CUT FREEZES)", values: &[("copies", "ON"), ("", "OFF")], live: false },
     Item { var: "VICTORY_TEXTURE_NO_WAIT", label: "TEXTURE NO WAIT", values: ON_UNSET, live: false },
     Item { var: "VICTORY_RELAY", label: "RELAY (SPEED, TRIANGLES)", values: STAGES, live: false },
@@ -106,9 +118,40 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_INDIRECT_BATCH", label: "INDIRECT BATCH", values: STAGES, live: false },
     Item { var: "VICTORY_CARD_BUFFERS_MIN_KB", label: "CARD COMPARES FROM (KB)", values: &[("64", "64"), ("1024", "1024")], live: false },
     Item { var: "VICTORY_PORT_CONSTANTS", label: "CONSTANTS HEAP IN PLACE", values: UNSET_ON, live: false },
+    // THIN records the title's list calls on our threads: switches for it and for what goes with it.
+    // Frame generation needs the line of submissions: without THIN, ASYNC SUBMIT gives it.
+    Item { var: "VICTORY_THIN", label: "THIN LISTS", values: ON_UNSET, live: false },
+    Item { var: "VICTORY_JOIN_PARTS", label: "JOIN PARTS", values: &[("16", "16"), ("8", "8"), ("", "1 (OFF)")], live: false },
+    Item { var: "VICTORY_ASYNC_SUBMIT", label: "ASYNC SUBMIT (FRAME GEN WITHOUT THIN)", values: UNSET_ON, live: false },
 ];
-/// The lines after the settings.
-const ACTIONS: [&str; 4] = ["SAVE AND RESTART NOW", "SAVE FOR NEXT START", "RESET ALL TO PLAY DEFAULTS", "CLOSE"];
+
+/// The lines after the settings, in the order of the other menu's; the three that save are the last.
+const ACTIONS: [&str; 6] = ["CLEAR SHADER CACHE (CLOSES THE GAME)", "RESET ALL TO PLAY DEFAULTS", "CLOSE", "SAVE AND CLOSE GAME", "SAVE AND RESTART NOW", "SAVE FOR NEXT START"];
+const CLEAR: usize = 0;
+const RESET: usize = 1;
+const CLOSE: usize = 2;
+const SAVE_QUIT: usize = 3;
+const SAVE_RESTART: usize = 4;
+const SAVE_NEXT: usize = 5;
+/// The note after the first Enter on CLEAR SHADER CACHE: the second one does it.
+const CONFIRM_CLEAR: &str = "ENTER AGAIN: SAVE, CLOSE THE GAME AND CLEAR SHADERS";
+
+/// The setting rows a toggle: "0" and unset are the same off to the switches' readers.
+fn is_toggle(item: &Item) -> bool {
+    item.values == ON_UNSET || item.values == UNSET_ON
+}
+
+/// The value of `item` as the menu holds it, from what the environment has: "0" on a toggle is
+/// off (unset), and an on-by-default switch is on unless "0".
+fn from_env(item: &Item, value: String) -> String {
+    if is_toggle(item) && value == "0" {
+        String::new()
+    } else if item.values == ON_DEFAULT && value != "0" {
+        String::new()
+    } else {
+        value
+    }
+}
 
 fn get(var: &str) -> String {
     std::env::var(var).unwrap_or_default()
@@ -237,7 +280,9 @@ fn lit(lines: &[String], x: u32, y: u32) -> bool {
     let Some(&c) = lines.get((y / CELL.1) as usize).and_then(|l| l.as_bytes().get((x / CELL.0) as usize)) else {
         return false;
     };
-    (glyph(c.to_ascii_uppercase())[(y % CELL.1) as usize] >> (GLYPH.0 - 1 - x % CELL.0)) & 1 != 0
+    // Only the leading `>` is the selection marker; the value brackets keep their glyphs.
+    let bitmap = if x < CELL.0 && c == b'>' { SELECTION_MARKER } else { glyph(c.to_ascii_uppercase()) };
+    (bitmap[(y % CELL.1) as usize] >> (GLYPH.0 - 1 - x % CELL.0)) & 1 != 0
 }
 
 fn painted(lines: &[String], scale: u32, colours: [&[u8]; 2], pitch: usize) -> Vec<u8> {
@@ -352,7 +397,7 @@ impl Menu {
         if std::env::var_os("VICTORY_MENU_OPEN").is_some_and(|v| v == "1") {
             crate::SETTINGS_MENU_OPEN.store(true, Ordering::Relaxed);
         }
-        let values: Vec<String> = ITEMS.iter().map(|i| i.var).chain(BINDS.iter().map(|b| b.var)).map(get).collect();
+        let values: Vec<String> = ITEMS.iter().map(|i| from_env(i, get(i.var))).chain(BINDS.iter().map(|b| get(b.var))).collect();
         Menu { started: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, buffers: None, failed: false, capturing: None }
     }
 
@@ -381,7 +426,7 @@ impl Menu {
                 let mark = if self.values[row] != self.started[row] { " *LIVE" } else { " LIVE" };
                 format!("{cursor} {:<27} < {shown} >{mark}", BINDS[j].label)
             } else {
-                format!("{cursor} {}", ACTIONS[row - ITEMS.len() - BINDS.len()])
+                format!("{cursor} {}", self.action_label(row - ITEMS.len() - BINDS.len()))
             };
             out.push(line.chars().take(COLUMNS as usize).collect());
         }
@@ -389,8 +434,36 @@ impl Menu {
             out.push(String::new());
         }
         out.push(String::new());
+        out.extend(self.about().iter().map(|l| (*l).to_owned()));
         out.push(if self.note.is_empty() { "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned() } else { self.note.chars().take(COLUMNS as usize).collect() });
+        out.push(REPO.to_owned());
         out
+    }
+
+    /// What the line picked does (`menu_about`).
+    fn about(&self) -> [&'static str; 3] {
+        if let Some(item) = ITEMS.get(self.at) {
+            return about::item(item.var);
+        }
+        if bind_at(self.at).is_some() {
+            return about::KEY;
+        }
+        match self.at - ITEMS.len() - BINDS.len() {
+            CLEAR => about::CLEAR,
+            RESET => about::RESET,
+            CLOSE => about::CLOSE,
+            SAVE_QUIT => about::SAVE_QUIT,
+            SAVE_RESTART => about::SAVE_RESTART,
+            _ => about::SAVE_NEXT,
+        }
+    }
+
+    /// An action line's text; the clearing restarts the game when a launcher is there to do it.
+    fn action_label(&self, action: usize) -> &'static str {
+        match action {
+            CLEAR if std::env::var_os("VICTORY_MENU_PLAY").is_some() => "CLEAR SHADER CACHE (RESTARTS THE GAME)",
+            _ => ACTIONS[action],
+        }
     }
 
     /// Changes item `i` by `step` (+1 / -1) through its values.
@@ -428,6 +501,7 @@ impl Menu {
             self.note = "KEY NOT CHANGED".to_owned();
         } else if keybinds::usable(vk) {
             self.bind(j, Some(vk));
+            self.save_keeping_note();
         } else {
             self.note = "THAT KEY CANNOT BE USED".to_owned();
         }
@@ -463,10 +537,13 @@ impl Menu {
 
     /// Writes the changed values over those in the settings file.
     fn save(&mut self) -> bool {
-        let Some(path) = std::env::var_os("VICTORY_MENU_FILE") else {
-            self.note = "NO SETTINGS FILE: START WITH VICTORY PLAY".to_owned();
+        let Some(path) = crate::saved_settings::path() else {
+            self.note = "NO FOLDER FOR THE SETTINGS FILE".to_owned();
             return false;
         };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         let mut kept: Vec<(String, String)> = std::fs::read_to_string(&path)
             .unwrap_or_default()
             .lines()
@@ -488,7 +565,7 @@ impl Menu {
         }
         match std::fs::write(&path, text) {
             Ok(()) => {
-                tracing::info!(path = %std::path::Path::new(&path).display(), "settings menu: saved");
+                tracing::info!(path = %path.display(), "settings menu: saved");
                 self.started = self.values.clone();
                 self.note = "SAVED. APPLIES AT THE NEXT START".to_owned();
                 true
@@ -537,10 +614,58 @@ impl Menu {
 
     /// Removes the settings file: the launcher's own settings at the next start.
     fn reset(&mut self) {
-        if let Some(path) = std::env::var_os("VICTORY_MENU_FILE") {
+        if let Some(path) = crate::saved_settings::path() {
             let _ = std::fs::remove_file(path);
         }
         self.note = "RESET. PLAY DEFAULTS AT THE NEXT START".to_owned();
+    }
+
+    /// Changes a setting and saves it at once: changes made and the menu closed without the
+    /// save lines were lost.
+    fn change_and_save(&mut self, i: usize, step: isize) {
+        self.change(i, step);
+        if self.save() && live(&ITEMS[i]) {
+            self.note = "SAVED. ON NOW".to_owned();
+        }
+    }
+
+    /// [`Menu::save`] without its note: the one before it (a key's) is what the player reads.
+    fn save_keeping_note(&mut self) {
+        let note = std::mem::take(&mut self.note);
+        if self.save() {
+            self.note = note;
+        }
+    }
+
+    /// Ends this run at once, as a restart does (`restart` says why).
+    fn end_run(&self) -> ! {
+        // SAFETY: this process, with nothing of its own left to save.
+        unsafe {
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            TerminateProcess(GetCurrentProcess(), 0);
+        }
+        std::process::exit(0)
+    }
+
+    /// CLEAR SHADER CACHE: saves, asks the next start to clear it, and restarts the game when
+    /// a launcher is there to, else closes it.
+    fn clear_shaders(&mut self) {
+        if !self.save() {
+            return;
+        }
+        if let Err(e) = crate::saved_settings::request_clear() {
+            tracing::warn!(error = %e, "settings menu: clearing not asked for");
+            self.note = "COULD NOT ASK FOR THE CLEARING".to_owned();
+            return;
+        }
+        tracing::info!("settings menu: shader cache clearing asked for");
+        if std::env::var_os("VICTORY_MENU_PLAY").is_some() {
+            // (back here only if the restart failed: it says so in the note)
+            self.restart();
+            return;
+        }
+        // no launcher: the next start of the game clears them
+        self.end_run();
     }
 
     /// A frame was presented: the keys pressed since the last one.
@@ -577,28 +702,45 @@ impl Menu {
             if !open {
                 continue;
             }
+            // Only an Enter right after the first one clears the shaders (any other key clears
+            // the note, so the line picked is the one the note is about).
+            let confirmed = self.note == CONFIRM_CLEAR;
+            if confirmed {
+                self.note.clear();
+            }
             match vk {
                 VK_UP => self.at = (self.at + total - 1) % total,
                 VK_DOWN => self.at = (self.at + 1) % total,
-                VK_LEFT if self.at < ITEMS.len() => self.change(self.at, -1),
-                VK_RIGHT if self.at < ITEMS.len() => self.change(self.at, 1),
-                VK_RETURN if self.at < ITEMS.len() => self.change(self.at, 1),
-                VK_LEFT | VK_RIGHT if bind_at(self.at).is_some() => self.bind(self.at - ITEMS.len(), None),
+                VK_LEFT if self.at < ITEMS.len() => self.change_and_save(self.at, -1),
+                VK_RIGHT if self.at < ITEMS.len() => self.change_and_save(self.at, 1),
+                VK_RETURN if self.at < ITEMS.len() => self.change_and_save(self.at, 1),
+                VK_LEFT | VK_RIGHT if bind_at(self.at).is_some() => {
+                    self.bind(self.at - ITEMS.len(), None);
+                    self.save_keeping_note();
+                }
                 VK_RETURN if bind_at(self.at).is_some() => {
                     self.capturing = bind_at(self.at);
                     CAPTURE.store(true, Ordering::Relaxed);
                     self.note = "PRESS THE NEW KEY. ESC KEEPS THE OLD ONE".to_owned();
                 }
                 VK_RETURN => match self.at - ITEMS.len() - BINDS.len() {
-                    0 => {
+                    SAVE_RESTART => {
                         if self.save() {
                             self.restart();
                         }
                     }
-                    1 => {
+                    SAVE_NEXT => {
                         self.save();
                     }
-                    2 => self.reset(),
+                    SAVE_QUIT => {
+                        if self.save() {
+                            tracing::info!("settings menu: saved, closing the game");
+                            self.end_run();
+                        }
+                    }
+                    CLEAR if !confirmed => self.note = CONFIRM_CLEAR.to_owned(),
+                    CLEAR => self.clear_shaders(),
+                    RESET => self.reset(),
                     _ => crate::SETTINGS_MENU_OPEN.store(false, Ordering::Relaxed),
                 },
                 _ => {}
@@ -748,6 +890,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_setting_and_action_says_what_it_does() {
+        for item in ITEMS {
+            let about = about::item(item.var);
+            assert!(!about[0].is_empty(), "{} says nothing", item.var);
+            for line in about {
+                assert!(line.len() <= COLUMNS as usize, "{line}");
+                assert!(line.bytes().all(|c| glyph(c.to_ascii_uppercase()) != glyph(b'#')), "{line}");
+            }
+        }
+        for about in [about::SAVE_RESTART, about::SAVE_NEXT, about::RESET, about::CLOSE, about::SAVE_QUIT, about::CLEAR, about::KEY] {
+            assert!(!about[0].is_empty());
+            for line in about {
+                assert!(line.len() <= COLUMNS as usize, "{line}");
+                assert!(line.bytes().all(|c| glyph(c.to_ascii_uppercase()) != glyph(b'#')), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_box_is_as_tall_as_its_lines_and_ends_with_the_link() {
+        let mut menu = Menu { values: vec![String::new(); ITEMS.len() + BINDS.len()], started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None };
+        menu.started = menu.values.clone();
+        for at in 0..TOTAL {
+            menu.at = at;
+            let lines = menu.lines();
+            assert_eq!(lines.len(), LINES as usize, "line {at}");
+            assert_eq!(lines.last().map(String::as_str), Some(REPO));
+        }
+    }
+
+    #[test]
+    fn a_zero_on_a_toggle_is_off_and_an_on_by_default_switch_is_on_unless_zero() {
+        let find = |var| ITEMS.iter().find(|i| i.var == var).unwrap();
+        assert_eq!(from_env(find("VICTORY_TEXTURE_NO_WAIT"), "0".to_owned()), "");
+        assert_eq!(from_env(find("VICTORY_TEXTURE_NO_WAIT"), "1".to_owned()), "1");
+        assert_eq!(from_env(find("VICTORY_WC_NO_BACK"), "1".to_owned()), "");
+        assert_eq!(from_env(find("VICTORY_WC_NO_BACK"), "0".to_owned()), "0");
     }
 
     #[test]
