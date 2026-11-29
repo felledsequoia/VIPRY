@@ -36,7 +36,7 @@ fn translate(native: &NativeProgram) -> HostShader {
 
 /// `VICTORY_LDS_BOUNDS=1`: accesses past the title's shared memory read 0 and drop writes.
 #[test]
-fn lds_bounds_changes_the_translation_only_when_on() {
+fn lds_bounds_changes_the_translation_when_on_or_unset() {
     let native = lds_program();
     let with = |on| {
         lower::TEST_LDS_BOUNDS.set(Some(on));
@@ -53,7 +53,7 @@ fn lds_bounds_changes_the_translation_only_when_on() {
 /// lane is off at the write (the constants to a constant address under
 /// `v_cmpx_eq_u32 exec, 0, v0`).
 #[test]
-fn lds_first_init_changes_the_translation_only_when_on() {
+fn lds_first_init_changes_the_translation_when_on_or_unset() {
     let mut native = native_of(
         &[
             0x7DA4_0080, // v_cmpx_eq_u32 exec, 0, v0
@@ -105,10 +105,10 @@ fn lds_atomic_loop() -> NativeProgram {
     native
 }
 
-/// `VICTORY_LDS_LOOP_ATOMICS=1`: LDS atomics in a loop of atomics only are found
+/// `VICTORY_LDS_LOOP_ATOMICS` (on unless =0): LDS atomics in a loop of atomics only are found
 /// ([`lower::LdsOrder::looped`]) and get a fence instead of a meeting of the host waves.
 #[test]
-fn lds_loop_atomics_are_found_and_change_the_translation_only_when_on() {
+fn lds_loop_atomics_are_found_and_change_the_translation_when_on_or_unset() {
     let native = lds_atomic_loop();
     let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
     let st = structure::structure(&p).expect("structure");
@@ -121,7 +121,7 @@ fn lds_loop_atomics_are_found_and_change_the_translation_only_when_on() {
     };
     let (off, on) = (with(false), with(true));
     assert_ne!(off.dxil, on.dxil);
-    assert_eq!(off.dxil, lowered(&native, &p, &HashSet::new()).unwrap().dxil, "unset is the same as off");
+    assert_eq!(on.dxil, lowered(&native, &p, &HashSet::new()).unwrap().dxil, "unset is the same as on");
 }
 
 /// A console wave of 64 whose lanes loop `(v0 & 3) + 1` times (EXEC narrows as they leave),
@@ -149,10 +149,10 @@ fn loop_then_wave_or() -> NativeProgram {
     native(&words)
 }
 
-/// `VICTORY_LOOPS_WAVE=1`: the branches that close the loop are taken by each host wave
+/// `VICTORY_LOOPS_WAVE` (on unless =0): the branches that close the loop are taken by each host wave
 /// together, and the translation differs from the one without.
 #[test]
-fn loops_wave_takes_the_loop_branches_per_host_wave_only_when_on() {
+fn loops_wave_takes_the_loop_branches_per_host_wave_when_on_or_unset() {
     let native = loop_then_wave_or();
     let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
     let st = structure::structure(&p).expect("structure");
@@ -174,5 +174,5 @@ fn loops_wave_takes_the_loop_branches_per_host_wave_only_when_on() {
     assert_eq!(off.1, Some(32));
     assert_eq!(on.1, Some(32));
     assert_ne!(off.0.dxil, on.0.dxil);
-    assert_eq!(off.0.dxil, with(None).unwrap().0.dxil, "unset is the same as off");
+    assert_eq!(on.0.dxil, with(None).unwrap().0.dxil, "unset is the same as on");
 }
