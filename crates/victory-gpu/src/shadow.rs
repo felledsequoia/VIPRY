@@ -43,6 +43,7 @@ mod window_reuse;
 mod pool;
 pub(crate) mod window_card_spare;
 pub(crate) mod under_fused;
+mod wc_skip;
 pub(crate) mod elide;
 use under_fused::{Compared, UNDER_NS, under_fused, under_ns};
 
@@ -2671,20 +2672,13 @@ fn is_write_combined(start: u64, len: u64) -> bool {
 /// - Another host copy of the same bytes (a texture placed there) does not
 ///   see what shaders wrote through title memory.
 fn wc_no_back() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WC_NO_BACK").is_some_and(|v| v == "1"))
+    wc_skip::enabled()
 }
 
 /// The smallest copy whose shader writes [`wc_no_back`] leaves on the card,
-/// in bytes (`VICTORY_WC_NO_BACK_MIN_KB`, 0 unset: all). With every copy
-/// left, the 4070 SUPER's cutscenes went near black (run xd-wcnoback,
-/// 2026-11-26: small results the title reads back, such as exposure, came
-/// back stale) while most of the saving is in a few ranges of hundreds of MB.
+/// in bytes (`VICTORY_WC_NO_BACK_MIN_KB`, default 1024 KiB).
 fn wc_no_back_min() -> u64 {
-    static MIN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MIN.get_or_init(|| {
-        std::env::var("VICTORY_WC_NO_BACK_MIN_KB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0) * 1024
-    })
+    wc_skip::min_bytes()
 }
 
 /// Bytes shaders were declared to write in write-combined copies and that
