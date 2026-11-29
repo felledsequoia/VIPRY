@@ -600,11 +600,14 @@ fn where_the_card_reads(heap: &ID3D12Heap, texture: &ID3D12Resource, piece: Piec
     let into = base - block - piece.start;
     // SAFETY: a live texture.
     let desc = unsafe { texture.GetDesc() };
-    // The first level's bytes, as a copy would have them.
+    // The bytes the card's own layout gives the texture (what its piece was
+    // sized by), not a copy's: a copy pads each row to 256 bytes, so a narrow
+    // compressed texture (BC1 4 x 2048: 4 KiB placed, 128 KiB as a copy) was
+    // said to read past its piece when it did not.
     let mut level = 0u64;
     if let Some(host) = crate::host::made_host() {
         // SAFETY: plain query of a valid description.
-        unsafe { host.device.GetCopyableFootprints(&desc, 0, 1, 0, None, None, None, Some(&raw mut level)) };
+        level = unsafe { host.device.GetResourceAllocationInfo(0, &[desc]) }.SizeInBytes;
     }
     if into + level > piece.len {
         let n = SAID.fetch_add(1, Ordering::Relaxed) + 1;
@@ -615,12 +618,12 @@ fn where_the_card_reads(heap: &ID3D12Heap, texture: &ID3D12Resource, piece: Piec
                 piece_start = format_args!("{:#x}", piece.start),
                 piece_len = format_args!("{:#x}", piece.len),
                 into = format_args!("{into:#x}"),
-                first_level_bytes = format_args!("{level:#x}"),
+                placed_bytes = format_args!("{level:#x}"),
                 width = desc.Width,
                 height = desc.Height,
                 levels = desc.MipLevels,
                 format = desc.Format.0,
-                "POOL: the card reads a pooled texture's first level past the end of the piece it was placed in"
+                "POOL: a pooled texture reaches past the end of the piece it was placed in"
             );
         }
     }
