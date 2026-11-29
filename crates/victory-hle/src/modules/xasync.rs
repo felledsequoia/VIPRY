@@ -718,8 +718,6 @@ pub fn XAsyncGetStatus(block: *mut AsyncBlock, wait: bool) -> HRESULT {
     }
     if wait && let Some(call) = call(block) {
         let mut done = lock(&call.done);
-        #[cfg(test)]
-        tests::resume_cleanup_if_waiting();
         loop {
             if let Some(result) = *done {
                 return result;

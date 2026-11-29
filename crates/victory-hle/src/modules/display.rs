@@ -88,6 +88,12 @@ extern "system" fn try_enable_hdr(_: This, preference: u32, info: *mut c_void) -
         }
         None => {
             tracing::info!(preference, "HDR mode: disabled (SDR presentation)");
+            if !info.is_null() {
+                // An SDR display's range, chosen rather than measured: 0 to 100
+                // nits (zeros would leave a title's tone mapping dividing by zero).
+                // SAFETY: the title passes room for the info struct or null.
+                unsafe { std::ptr::write_unaligned(info.cast::<[f32; 3]>(), [0.0, 100.0, 100.0]) };
+            }
             2
         }
     }
