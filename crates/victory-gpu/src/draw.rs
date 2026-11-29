@@ -25,6 +25,7 @@ use crate::object::This;
 use crate::pipeline::host::HostPipeline;
 
 mod bvh_self_copy;
+mod fresh_bits;
 mod sample_mask;
 
 /// Shader interface metadata shared by every pipeline variant and draw.
@@ -4709,9 +4710,9 @@ impl State {
                 let once = ready_once() && selected.is_empty() && !group.has_uav;
                 if once
                     && known.epoch == list.epoch()
-                    && let Some((_, depth)) = known.ready.iter().find(|(r, _)| *r == reader)
+                    && let Some(depth) = known.ready.find(reader, fresh_bits::on())
                 {
-                    if *depth {
+                    if depth {
                         TESTED_DEPTH.set((reader.3, true));
                     }
                     made.push((slot, first * 32));
@@ -4746,9 +4747,7 @@ impl State {
                         known.epoch = epoch;
                         known.ready.clear();
                     }
-                    if known.ready.len() < 16 {
-                        known.ready.push((reader, depth));
-                    }
+                    known.ready.note(reader, depth, fresh_bits::on());
                 }
                 made.push((slot, first * 32));
                 continue;
@@ -4759,7 +4758,7 @@ impl State {
                 made.push((slot, u32::MAX));
                 continue;
             };
-            self.fresh_tables.insert(key, FreshTable { first, epoch: 0, ready: Vec::new() });
+            self.fresh_tables.insert(key, FreshTable { first, epoch: 0, ready: Default::default() });
             self.dynamic
                 .push((std::ptr::from_ref(heap) as usize, host.id(), first, n));
             // The title's own slots of this table: what the draw reads of
@@ -6115,7 +6114,7 @@ struct FreshTable {
     /// tested depth target) read were brought up to date, and whether that read the
     /// tested depth target.
     epoch: u64,
-    ready: Vec<((usize, usize, bool, usize), bool)>,
+    ready: fresh_bits::Ready,
 }
 
 /// Whether a table a list reads again, with nothing changed in the list
