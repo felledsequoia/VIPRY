@@ -2790,13 +2790,20 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
     let (gpu_optimal, standard) = victory_gpu::console::current().title_memory();
-    let title_limit = gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed);
-    // `VICTORY_TITLE_USED=1`: what the title holds through our calls.
-    let held = super::title_used::on().then(|| super::title_used::BOOKS.used().min(title_limit));
+    let held_raw = super::title_used::on().then(|| super::title_used::BOOKS.used());
+    let (title_limit, gpu_optimal_limit, gpu_optimal_used) = super::xmem_budget::compute(
+        gpu_optimal,
+        standard,
+        TRANSFERRED.load(Ordering::Relaxed),
+        super::xmem_budget::cap_bytes(),
+        held_raw,
+    );
+    let held = held_raw.map(|h| h.min(title_limit));
     let stats = WorkingSet {
         title_limit,
         title_used: held.unwrap_or(counters.PagefileUsage),
-        gpu_optimal_limit: gpu_optimal,
+        gpu_optimal_limit,
+        gpu_optimal_used,
         ..Default::default()
     };
     // What the title is told, logged at the first asking and at every
