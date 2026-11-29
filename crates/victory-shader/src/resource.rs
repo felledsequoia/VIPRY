@@ -1015,6 +1015,7 @@ impl<'a> Tracer<'a> {
                     param,
                     offset: s.offset.wrapping_add(extra.offset),
                     dynamic: None,
+                    dynamic2: None,
                 });
             }
             RootType::Descriptor => {
