@@ -782,11 +782,12 @@ pub(crate) fn save(now: bool) {
         if !USED_CHANGED.swap(false, Ordering::Relaxed) && added == 0 {
             return;
         }
-        if added == 0 {
+        // SAFETY: a plain query.
+        let size = if added == 0 { 0 } else { unsafe { library.library.GetSerializedSize() } };
+        if added == 0 || super::play_save::held_back(now, size) {
+            // (Held back while playing: what was made stays counted, the end of the run writes it.)
             0
         } else {
-            // SAFETY: a plain query.
-            let size = unsafe { library.library.GetSerializedSize() };
             let _call = call("serialise", "the whole library");
             let _writing = crate::timeline::span("pipeline: serialize the library to disk");
             if let Err(e) = serialise(&library.library, &tmp, size) {

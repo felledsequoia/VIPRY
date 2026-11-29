@@ -1115,6 +1115,8 @@ mod library;
 #[cfg(any(windows, test))]
 mod budget;
 #[cfg(windows)]
+mod play_save;
+#[cfg(windows)]
 mod make;
 #[cfg(windows)]
 mod overflow_room;
