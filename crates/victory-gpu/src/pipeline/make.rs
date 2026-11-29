@@ -61,6 +61,9 @@ pub(crate) struct Pending {
     screen: bool,
     /// Confirmed first-scene / bake producer prepared early even on a cold cache.
     scene_input: bool,
+    /// A one-time initialisation producer, made before its first dispatch
+    /// ([`super::required_init`]).
+    required_init: bool,
     /// Why this pipeline is intentionally skipped (e.g. RT resolve without BVH).
     left_out: Option<&'static str>,
     fingerprint_cache: OnceLock<blake3::Hash>,
@@ -237,7 +240,8 @@ impl Pending {
             sample_mask::update_key(&mut key, s);
         }
         key.update(graphics.as_ref().map(|g| g.describe()).unwrap_or_default().as_bytes());
-        let scene_input = scene_input(&shaders);
+        let required_init = super::required_init::is(&shaders);
+        let scene_input = required_init || scene_input(&shaders);
         let screen = (graphics.as_ref().is_some_and(|g| g.screen_pass())
             && shaders.iter().all(|s| s.stage != "mesh"))
             || scene_input;
@@ -249,6 +253,7 @@ impl Pending {
         Pending {
             screen,
             scene_input,
+            required_init,
             left_out,
             shaders,
             graphics,
@@ -525,6 +530,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
+        if p.required_init {
+            // Waits for a worker already making it, or makes it here.
+            p.make();
+            return p.made.get()?.as_ref();
+        }
         if look_alikes() && p.fingerprint().is_some() {
             if let Some(real) = p.made.get() {
                 return real.as_ref();
