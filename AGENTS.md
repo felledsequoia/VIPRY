@@ -38,6 +38,18 @@ These rules stay:
 - Moving existing code out of a large file is its own commit, with no change in behavior.
   Do not mix it with a fix or a feature.
 
+## Every little helps
+
+- A gain is a gain. A change that measures better, even by 0.4 %, stays in. Small gains add
+  up, and "too small to matter" or "noise" is not a reason to drop one.
+- Turn a new improvement on. Do not land it behind an off-by-default switch and do not wait
+  for a perfect measurement before it is used. Work fast.
+- Do not revert an improvement. If one breaks something, fix the breakage in a new commit.
+  Revert only when the change crashes the title or breaks the picture and no fix is at hand,
+  and say which in the commit.
+- A switch may still turn a change off (`VICTORY_<NAME>=0`), so a bad one can be found
+  quickly, but the default is on.
+
 ## Commit and push
 
 - Commit and push after every meaningful change. Do not let work pile up uncommitted.
