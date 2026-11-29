@@ -59,6 +59,8 @@ use windows::core::s;
 
 use crate::host::{HostList, host};
 
+mod alpha;
+pub(crate) use alpha::ALPHA;
 mod floor;
 mod nan_guard;
 
@@ -75,6 +77,16 @@ pub(crate) enum Role {
     /// Gives the reflection rays that found nothing the sky's light
     /// (`CS_RayMiss`, not `CS_RayMiss_Volumetrics` nor the screen probes').
     Miss,
+    /// Bounds the light of transparent surfaces and particles
+    /// (`CS_SpatialFilterAlpha`; `VICTORY_AMBIENT_ALPHA`).
+    Alpha,
+}
+
+impl Role {
+    /// Whether the image this role works on is a volume.
+    pub(crate) fn volume(self) -> bool {
+        matches!(self, Role::Air | Role::Alpha)
+    }
 }
 
 /// The program's part in this, by its name in the container.
@@ -88,6 +100,8 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Air)
     } else if is_miss(container) {
         Some(Role::Miss)
+    } else if has(b"CS_SpatialFilterAlpha") && alpha::multiple() > 0.0 {
+        Some(Role::Alpha)
     } else {
         None
     }
@@ -728,6 +742,9 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     if role == Role::Air && (constant > 0.0 || air() == 0.0) {
         return false;
     }
+    if role == Role::Alpha && constant > 0.0 {
+        return false;
+    }
     static SAID: Mutex<u32> = Mutex::new(0);
     {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
@@ -751,7 +768,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[9] = most.to_bits();
     words[12] = least.to_bits();
     words[13] = floor::level().to_bits();
-    words[10] = air().to_bits();
+    words[10] = if role == Role::Alpha { alpha::multiple() } else { air() }.to_bits();
     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
@@ -776,7 +793,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 run(&pass.mean, 1, 1, 1);
                 KEPT.store(true, Ordering::Relaxed);
             }
-            Role::Air => {
+            Role::Air | Role::Alpha => {
                 run(&pass.air, views.size[0].div_ceil(8), views.size[1].div_ceil(8), views.slices.div_ceil(2));
                 list.clear_gpu_dirty();
             }
@@ -833,6 +850,7 @@ mod tests {
         assert_eq!(role(b"CS_AccumulateLocalLightInscatteringVolume_7e2f5eef"), Some(Role::Air));
         assert_eq!(role(b"CS_TemporalResolve"), None);
         assert_eq!(role(b"..CS_RayMiss_de6b91a6_Wrapped.."), Some(Role::Miss));
+        assert_eq!(role(b"CS_SpatialFilterAlpha_1234abcd"), Some(Role::Alpha));
         assert_eq!(role(b"..CS_RayMiss_Volumetrics_3c5d8c00_Wrapped.."), None);
         assert_eq!(role(b"..CS_ScreenProbe_RayMiss_80a88544_Wrapped.."), None);
     }
