@@ -309,8 +309,10 @@ void place(uint3 at : SV_DispatchThreadID) {
 
 #ifdef GATHER
 [RootSignature(RS)]
-[numthreads(8, 2, 1)]
+// 32 threads a group, a whole 32-lane wave: 8x2 left half of each wave idle (0.98 -> 0.58 ms).
+[numthreads(16, 2, 1)]
 void gather(uint3 at : SV_DispatchThreadID) {
+    if (at.x >= PX || at.y >= PY) return;
     float2 size = float2(width, height);
     float3 p = seen(int2((float2(at.xy) + 0.5) * size / float2(PX, PY)), size);
     float r2 = 0.25 + 0.0025 * p.z * p.z;
@@ -800,7 +802,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             Role::Resolve => {
                 if constant == 0.0 {
                     run(&pass.place, 8, 9, 1);
-                    run(&pass.gather, 20, 45, 1);
+                    run(&pass.gather, 10, 45, 1);
                 }
                 run(&pass.raise, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
                 list.clear_gpu_dirty();
