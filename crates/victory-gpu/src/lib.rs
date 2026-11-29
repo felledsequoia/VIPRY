@@ -127,6 +127,8 @@ pub mod shader_cache;
 #[cfg(windows)]
 mod memory;
 #[cfg(windows)]
+mod miplevels;
+#[cfg(windows)]
 mod shadow;
 #[cfg(windows)]
 mod tiles;

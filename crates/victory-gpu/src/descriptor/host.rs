@@ -804,6 +804,12 @@ impl Spans {
     /// The first span that starts inside `[start, end)` past the first
     /// [`HEAD`] bytes of it.
     fn next_start(&self, start: u64, end: u64) -> Option<u64> {
+        // (A texture no longer than its first block has no room for one;
+        // the range would start past its end, and the map panics. VIcky,
+        // port of fxceless 32a8c87d: `crate::miplevels` asks of any size.)
+        if start.saturating_add(HEAD) >= end {
+            return None;
+        }
         self.by_start.range(start.saturating_add(HEAD)..end).next().map(|(at, _)| *at)
     }
 
@@ -5027,6 +5033,11 @@ fn make_twinned(
                 if !fits(texture, desc.as_mut().map(|d| &mut d.Format), false) {
                     return None;
                 }
+                // VIcky (`VICTORY_MIP_WARN`, `VICTORY_PACKED_LEVELS`,
+                // `VICTORY_PARTIAL_MIP_CLAMP`): the title's view against the
+                // levels it holds, and moved off the others
+                // (`crate::miplevels`; not a texture with levels on demand).
+                crate::miplevels::view(resource, texture, &mut desc);
                 // Levels on demand (`crate::tiles`): a texture made level by
                 // level is shown from the first level that is the title's
                 // and has memory, if the title's view starts before it (a
@@ -5954,6 +5965,10 @@ mod tests {
         spans.note(3, 0x1_6000, 0x1_6000 + 0x5_6000, true);
         assert_eq!(spans.next_start(0x1_0000, 0x1_0000 + 0x5_6000), Some(0x1_6000));
         assert_eq!(spans.next_start(0x1_6000, 0x1_6000 + 0x5_6000), None);
+        // A texture no longer than its first block (fxceless 32a8c87d: the
+        // range started past its end and the map panicked).
+        assert_eq!(spans.next_start(0x1_6000, 0x1_6000 + 0x800), None);
+        assert_eq!(spans.next_start(0x1_6000, 0x1_6000 + HEAD), None);
         assert_eq!(spans.first_viewed(0x1_0000), Some(1));
         assert_eq!(spans.first_viewed(0x1_6000), None);
         assert_eq!(spans.slots_at(0x1_0000), vec![1, 2]);

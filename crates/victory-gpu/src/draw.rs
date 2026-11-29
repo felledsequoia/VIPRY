@@ -3617,7 +3617,10 @@ impl State {
                 let again = partly.map(|mapped| (frame + 1, mapped));
                 let memory = rest(2, || {
                     let memory = if again.is_none() && heap_recheck() { crate::texture::title_span(resource, first) } else { None };
-                    memory.map(|(at, len)| (at, len, crate::texture::fingerprint(at, len)))
+                    memory.map(|(at, len)| {
+                        let len = crate::miplevels::own_len(at, len); // `VICTORY_PACKED_LEVELS`
+                        (at, len, crate::texture::fingerprint(at, len))
+                    })
                 });
                 tells.tell(index, write, match memory {
                     Some((at, len, print)) => Told::Recheck(frame + again_in, (at, len), print, 0, frame),
@@ -3753,7 +3756,10 @@ impl State {
             outcome(if ahead.is_some() { slot_outcome::AHEAD } else { slot_outcome::LISTED });
             let memory = rest(2, || {
                 let memory = if again.is_none() && heap_recheck() { crate::texture::staged_memory(resource) } else { None };
-                memory.map(|(at, len)| (at, len, crate::texture::fingerprint(at, len)))
+                memory.map(|(at, len)| {
+                        let len = crate::miplevels::own_len(at, len); // `VICTORY_PACKED_LEVELS`
+                        (at, len, crate::texture::fingerprint(at, len))
+                    })
             });
             let staged = rest(6, || crate::texture::unstage(resource));
             // Read by threads of ours from here, after the fingerprint for

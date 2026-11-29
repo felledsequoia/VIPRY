@@ -112,6 +112,9 @@ pub(crate) struct Staging {
     /// every subresource; a copy recorded from the buffer while it is still
     /// set zero-fills the buffer first ([`Staging::zero_if_unwritten`]).
     unzeroed: std::sync::atomic::AtomicBool,
+    /// The host copy's format and size (`crate::miplevels`' lines and shape).
+    format: u32,
+    extent: (u32, u32),
     /// (`VICTORY_PARTIAL_DELTA=1`) Subresource delta plan for this upload.
     delta: Mutex<Option<delta::Plan>>,
 }
@@ -953,6 +956,15 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         staging.forget();
         staging.dirty.store(true, Relaxed);
     }
+    // VIcky (`VICTORY_PACKED_LEVELS=1`, `crate::miplevels`; fxceless
+    // #1401): the same for any other texture inside whose span another now
+    // starts, or no longer does.
+    if !staging.on_demand
+        && crate::miplevels::neighbour_moved(staging.memory, staging.layout.size, staging.extent, staging.mips)
+    {
+        staging.forget();
+        staging.dirty.store(true, Relaxed);
+    }
     // Levels on demand: the last upload left a held level without tiles
     // (the card had no room, or no heap could be had), and nothing else
     // would record an upload again until the title writes the texture: the
@@ -1568,31 +1580,13 @@ impl Staging {
     /// together. (The console layout: that block first, then the other
     /// levels from the smallest up, level 0 last:
     /// `victory_formats::texture::Layout`.) A texture this cannot tell
-    /// the levels of holds them all.
+    /// the levels of holds them all. (VIcky: the rule is
+    /// `crate::miplevels::held_in`, which `VICTORY_MIP_WARN`,
+    /// `VICTORY_PACKED_LEVELS` and `VICTORY_PARTIAL_MIP_CLAMP` judge by too.)
     fn held_levels(&self, [first, limit]: [u64; 2]) -> u32 {
-        let mips = &self.layout.mips;
-        if self.layout.slices != 1 || mips.is_empty() || mips.len() > 32 {
-            return u32::MAX;
-        }
-        let tail = (self.layout.first_tail_mip as usize).min(mips.len());
-        let there = |from: u64, to: u64| {
-            to > from && to <= limit && committed(self.memory.wrapping_add(from as usize), (to - from) as usize)
-        };
-        let mut held = 0u32;
-        for (level, m) in mips.iter().enumerate().take(tail) {
-            let end = if level == 0 { self.layout.slice_size } else { mips[level - 1].offset };
-            if level as u64 >= first && there(m.offset, end) {
-                held |= 1 << level;
-            }
-        }
-        if tail < mips.len() && there(0, self.layout.alignment.min(self.layout.slice_size)) {
-            for level in tail..mips.len() {
-                if level as u64 >= first {
-                    held |= 1 << level;
-                }
-            }
-        }
-        held
+        crate::miplevels::held_in(&self.layout, first, limit, |from, to| {
+            committed(self.memory.wrapping_add(from as usize), (to - from) as usize)
+        })
     }
 
     /// Forgets what the staging buffer was last filled from: the next
@@ -2050,7 +2044,13 @@ impl Staging {
             self.detiled.store(held, Relaxed);
             held
         } else {
-            u32::MAX
+            // VIcky (`VICTORY_MIP_WARN`, `VICTORY_PACKED_LEVELS`,
+            // `VICTORY_PARTIAL_MIP_CLAMP`, `crate::miplevels`): judged anew
+            // (its slots are made again if the first level they may show
+            // changed); with `VICTORY_PACKED_LEVELS=1` the levels where the
+            // next texture starts are zeros here, not its bytes read as
+            // this one's. Every level otherwise.
+            crate::miplevels::detiled(self.memory, &self.layout, self.format, self.extent, self.mips)
         };
         #[cfg(feature = "diagnostics")]
         if tiled.iter().all(|&b| b == 0) {
@@ -2615,6 +2615,8 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         waiting: std::sync::atomic::AtomicU64::new(0),
         exact: std::sync::atomic::AtomicBool::new(BAKING.get()),
         unzeroed: std::sync::atomic::AtomicBool::new(unzeroed),
+        format: d.Format.0 as u32,
+        extent: (d.Width as u32, d.Height),
         delta: Mutex::new(None),
     });
     map.insert(resource as usize, s.clone());
