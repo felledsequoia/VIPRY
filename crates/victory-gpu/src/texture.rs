@@ -1209,8 +1209,8 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
 
 /// Whether title textures that lists sample are uploaded on each list's
 /// prelude at submission, when the check that refreshes the staging buffer
-/// has run, if it changed or was never uploaded (`VICTORY_PRELUDE_UPLOADS=1`;
-/// off: the list records the upload when it samples the texture, if the
+/// has run, if it changed or was never uploaded (on by default;
+/// `VICTORY_PRELUDE_UPLOADS=0`: the list records the upload when it samples the texture, if the
 /// staging buffer was changed then, as before; bakes and movie planes keep
 /// that either way).
 ///
@@ -1227,7 +1227,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
 /// flicker at scene loads (analysis 6.12).
 pub(crate) fn prelude_uploads() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_UPLOADS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_UPLOADS").is_none_or(|v| v != "0"))
 }
 
 /// Whether the prelude of the list being submitted records the upload into
