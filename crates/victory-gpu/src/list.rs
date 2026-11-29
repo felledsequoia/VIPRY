@@ -25,6 +25,8 @@ mod barrier_need;
 #[cfg(windows)]
 mod smart_barriers;
 #[cfg(windows)]
+pub(crate) mod narrow;
+#[cfg(windows)]
 pub(crate) mod thin;
 #[cfg(windows)]
 mod idle_trim;
@@ -908,7 +910,10 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             .collect();
         // Buffers have host copies, not resources the barrier can name:
         // a barrier on one waits for every shader write before it.
-        if barriers.iter().any(|b| {
+        if narrow::narrow_legacy() {
+            // `VICTORY_NARROW_BARRIERS`: only the host copies the buffers cover.
+            narrow::legacy_buffers(list, barriers, &mut host);
+        } else if barriers.iter().any(|b| {
             b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
         }) {
             host.push(UAV_BARRIER);
@@ -1730,6 +1735,10 @@ extern "system" fn sync(this: This, flags: u32, control: u32, address: u64, size
                 }
                 crate::copystat::add(crate::copystat::C::WaitsForGroups, 1);
             }
+            // `VICTORY_NARROW_BARRIERS` (sync): a sync that waits for no shader is not a barrier.
+            if narrow::sync_skipped(flags) {
+                return;
+            }
             // SAFETY: the same layout; no resource named.
             let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
             // SAFETY: an open list.
@@ -2329,6 +2338,11 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
         if crate::copystat::barrier_test() & 1 != 0 {
             return;
         }
+    }
+    // `VICTORY_NARROW_BARRIERS` (groups): barriers of what the call names, or none.
+    #[cfg(windows)]
+    if count > 0 && narrow::narrow_groups() && narrow::groups_now(this, count, groups) {
+        return;
     }
     #[cfg(windows)]
     if count > 0

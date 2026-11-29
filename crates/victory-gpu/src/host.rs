@@ -4308,6 +4308,7 @@ fn late_line(frames: f64) {
             t[3],
         );
     }
+    crate::list::narrow::log(frames);
     card_steps::log(frames);
     dynamic_wait::log(frames, relay());
     crate::port::log(frames);
@@ -4363,6 +4364,7 @@ mod menu_about;
 mod pacing;
 mod panel;
 mod place;
+mod place_narrow;
 pub(crate) mod rec;
 mod release;
 mod scratch_any;
