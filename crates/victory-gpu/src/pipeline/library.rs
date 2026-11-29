@@ -1408,6 +1408,8 @@ mod tests {
             program: None,
             stock: OnceLock::new(),
             translated: OnceLock::new(),
+            mask: None,
+            masked_twins: Mutex::new(Vec::new()),
         });
         let p = Pending::new(vec![shader], Some(Box::default()));
         write_recipe(dir.path(), &p, &mut HashSet::new()).unwrap();

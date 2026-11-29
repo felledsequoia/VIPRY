@@ -1251,6 +1251,8 @@ mod tests {
             ambient: None,
             program: None,
             stock: OnceLock::new(),
+            mask: None,
+            masked_twins: Mutex::new(Vec::new()),
             translated: OnceLock::from(Some(super::super::Translated {
                 threads: None,
                 used: vec![],
