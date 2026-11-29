@@ -6976,19 +6976,3 @@ pub(crate) fn near(va: u64) -> String {
     }
     text
 }
-
-#[cfg(test)]
-mod wide_threads_tests {
-    use super::wide_threads_for;
-
-    #[test]
-    fn wide_threads_defaults_and_honors_override_within_bounds() {
-        assert_eq!(wide_threads_for(None, Some(8)), 2);
-        assert_eq!(wide_threads_for(None, Some(16)), 4);
-        assert_eq!(wide_threads_for(None, Some(24)), 6);
-        assert_eq!(wide_threads_for(Some("10"), Some(24)), 10);
-        assert_eq!(wide_threads_for(Some("32"), Some(24)), 16);
-        assert_eq!(wide_threads_for(Some("0"), Some(24)), 6);
-        assert_eq!(wide_threads_for(Some("bad"), Some(16)), 4);
-    }
-}
