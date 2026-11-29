@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
+mod reap;
 mod sample_mask;
 pub(super) use sample_mask::masked_ready;
 
@@ -44,6 +45,12 @@ pub(crate) struct Pending {
     /// Taken by a worker from [`Queue::slow`].
     was_slow: AtomicBool,
     made: OnceLock<Option<HostPipeline>>,
+    /// A thread is making it ([`reap::make_with`]); others wait for `made` or `failed`.
+    building: AtomicBool,
+    /// Its maker's thread ended and so did the rescue ([`reap`]): never made.
+    failed: AtomicBool,
+    /// Made again on a thread of its own after its worker ended.
+    rescued: AtomicBool,
     /// What identifies it across runs (shader containers and state), and
     /// whether a draw or dispatch has requested it yet.
     pub(super) key: String,
@@ -237,6 +244,9 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             was_slow: AtomicBool::new(false),
             made: OnceLock::new(),
+            building: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            rescued: AtomicBool::new(false),
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
             compatibility: OnceLock::new(),
@@ -252,7 +262,7 @@ impl Pending {
     }
 
     fn make(self: &Arc<Self>) {
-        self.made.get_or_init(|| {
+        reap::make_with(self, || {
             super::panic_done::caught(|| {
                 let _building = crate::timeline::span("pipeline: build a host pipeline");
                 let began = Instant::now();
@@ -369,6 +379,7 @@ pub(crate) fn missing(p: &Pending) -> Option<String> {
     let p = p.usage.get().and_then(|u| u.shared.as_deref()).unwrap_or(p);
     match p.made.get() {
         Some(Some(_)) => None,
+        None if p.failed.load(Ordering::Acquire) => Some("its worker's thread ended twice making it".into()),
         None => Some("being made".into()),
         Some(None) => {
             let failed: Vec<String> = p
@@ -405,6 +416,7 @@ pub(super) fn stage(p: &Pending) -> Stage {
     match p.made.get() {
         Some(Some(_)) => Stage::Made,
         Some(None) => Stage::Refused,
+        None if p.failed.load(Ordering::Acquire) => Stage::Refused,
         None => match p.queue_state.load(Ordering::Relaxed) {
             NOT_QUEUED => Stage::NotQueued,
             MAKING => Stage::Taken,
@@ -597,7 +609,7 @@ fn shared_budget() -> bool {
 fn wait(p: &Pending, frame: u64) {
     let screen = p.screen && screens_first();
     let budget = if screen { screen_budget() } else { wait_budget() };
-    if budget.is_zero() || super::spare::given_up(p) {
+    if budget.is_zero() || p.failed.load(Ordering::Acquire) || super::spare::given_up(p) {
         return;
     }
     let own = if screen {
@@ -631,7 +643,7 @@ fn wait(p: &Pending, frame: u64) {
     let started = Instant::now();
     let (lock, done) = &DONE;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
-    while p.made.get().is_none() {
+    while p.made.get().is_none() && !p.failed.load(Ordering::Acquire) {
         let rest = left.saturating_sub(started.elapsed());
         if rest.is_zero() {
             break;
@@ -930,9 +942,12 @@ fn workers() -> bool {
                     let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
                     let _ = SetThreadPriority(GetCurrentThread(), priority);
                 }
+                let places = reap::Slot::enter(None);
                 loop {
                     let p = next_slow();
+                    places.begin(&p, false);
                     p.make();
+                    places.end();
                     // As the workers do: "(N being made)" comes back to zero
                     // and the cache is saved.
                     if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
@@ -979,11 +994,14 @@ pub(super) fn spawn_worker(name: String, screens_only: bool) -> bool {
             let _ = SetThreadPriority(GetCurrentThread(), priority);
         }
         let slot = super::spare::Slot::new(screens_only);
+        let places = reap::Slot::enter(Some(screens_only));
         loop {
             let p = next(screens_only);
             let slow = p.was_slow.load(Ordering::Relaxed);
             slot.begin(&p, slow);
+            places.begin(&p, slow);
             p.make();
+            places.end();
             // A spare that took this worker's place gave the slow count back.
             let replaced = slot.end();
             if slow && !replaced {
@@ -995,6 +1013,7 @@ pub(super) fn spawn_worker(name: String, screens_only: bool) -> bool {
                 super::library::save(false);
             }
             if replaced {
+                places.leave();
                 return;
             }
         }
