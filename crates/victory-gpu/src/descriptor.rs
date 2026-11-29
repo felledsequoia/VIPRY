@@ -12,6 +12,9 @@ use crate::resource::{Memory, PAGEABLE_IIDS};
 
 #[cfg(windows)]
 pub(crate) mod host;
+#[cfg(windows)]
+mod typed_uav;
+mod null_cbv;
 mod ownerless;
 mod unpadded;
 
@@ -1618,9 +1621,8 @@ fn words<const N: usize>(desc: *const [u32; N]) -> Option<[u32; N]> {
 
 /// Device method.
 pub(crate) extern "system" fn create_cbv(_: This, desc: *const [u32; 4], handle: u64) {
-    if let Some([lo, hi, size, _]) = words(desc) {
-        let address = u64::from(lo) | u64::from(hi) << 32;
-        record(handle, View::Constant(address, size));
+    if let Some(view) = null_cbv::view(words(desc)) {
+        record(handle, view);
     }
 }
 

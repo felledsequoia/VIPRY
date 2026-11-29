@@ -22,6 +22,8 @@
 //!    on, pass every thread start and end on to the attached images.
 
 #[cfg(windows)]
+mod clzero_fault;
+#[cfg(windows)]
 mod console_insn;
 mod crash;
 mod crash_nest;
@@ -34,6 +36,8 @@ pub mod prepare;
 pub(crate) mod publish;
 pub mod resolution;
 pub mod resolve;
+#[cfg(windows)]
+pub mod watchdog;
 // The sampling profiler and the stack walks it uses: in every build, as
 // nothing runs unless `VICTORY_PROFILE` (or `VICTORY_STACKS`) is set.
 #[cfg(windows)]

@@ -449,10 +449,15 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
             let a32 = code[..len - 3].contains(&0x67);
             let line = (if a32 { ctx.Rax & 0xFFFF_FFFF } else { ctx.Rax } as usize) & !63;
             if !writable(line, 64) {
-                return 0; // the real instruction faults there too
+                // A guarded line faults like a store on the console; here
+                // use stores so the guard can open it (`VICTORY_CLZERO_FAULT=1`).
+                if !crate::clzero_fault::on() || !unsafe { crate::clzero_fault::zero(line) } {
+                    return 0; // free memory: the real instruction faults there too
+                }
+            } else {
+                // SAFETY: the 64-byte line is committed and writable.
+                unsafe { std::ptr::write_bytes(line as *mut u8, 0, 64) };
             }
-            // SAFETY: the 64-byte line is committed and writable.
-            unsafe { std::ptr::write_bytes(line as *mut u8, 0, 64) };
         }
         ConsoleOnly::ClzeroLoop { end_reg } => {
             // the whole `clzero; add rax,40h; cmp rax,end; jb` loop at once
@@ -484,7 +489,19 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
             // which every 64-byte line took an exception of its own.
             let mut at = first;
             while at < stop {
-                let Some(to) = writable_to(at, stop) else { break };
+                let Some(to) = writable_to(at, stop) else {
+                    // The first line may be guarded: zero it through a
+                    // fault, then go on at the next line
+                    // (`VICTORY_CLZERO_FAULT=1`).
+                    if at == first
+                        && crate::clzero_fault::on()
+                        && unsafe { crate::clzero_fault::zero(at) }
+                    {
+                        at = (at + 64).min(stop);
+                        continue;
+                    }
+                    break;
+                };
                 // SAFETY: committed and writable from `at` to `to`.
                 unsafe { std::ptr::write_bytes(at as *mut u8, 0, to - at) };
                 at = to;
