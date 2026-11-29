@@ -1488,15 +1488,31 @@ fn fill_plane(
     bytes: usize,
     pitch: usize,
 ) {
-    let _pin = crate::watch::title_memory_reading_bytes(at, len);
     // SAFETY: the list owns this full upload allocation until its GPU work completes.
     let out = unsafe { std::slice::from_raw_parts_mut(dst as *mut u8, bytes) };
     let mip = &layout.mips[0];
-    if mip.offset == 0
-        && mip.pitch as usize * layout.desc.element_bytes as usize == pitch
-        && bytes <= len
-        && crate::host::read_into(at as *const _, out)
-    {
+    let straight = mip.offset == 0 && mip.pitch as usize * layout.desc.element_bytes as usize == pitch && bytes <= len;
+    // First without the runtime's lock on its mappings: a read that has every
+    // page is the plane's bytes whether a mapping changes meanwhile or not (a
+    // page that stays shows the same memory after the change), and one that
+    // misses a page fails and is made again below, with the lock. The
+    // submitting thread waited for that lock here behind the title's memory
+    // mappings (19 waits, 4.9 ms a frame in a cutscene of the fork this is
+    // from). `VICTORY_PLANE_PIN=1`: always with the lock, as before.
+    if !crate::asked_for!("VICTORY_PLANE_PIN") {
+        let read = if straight {
+            crate::host::read_into(at as *const _, out)
+        } else {
+            with_read(len, |read| {
+                crate::host::read_into(at as *const _, read) && layout.detile(read, 0, 0, out, pitch, bytes).is_ok()
+            })
+        };
+        if read {
+            return;
+        }
+    }
+    let _pin = crate::watch::title_memory_reading_bytes(at, len);
+    if straight && crate::host::read_into(at as *const _, out) {
         return;
     }
     with_read(len, |read| {
