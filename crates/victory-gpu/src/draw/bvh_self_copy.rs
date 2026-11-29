@@ -1,5 +1,6 @@
-//! `VICTORY_BVH_SELF_COPY=1`: the structure builder's copies onto
-//! themselves are not recorded (off by default).
+//! `VICTORY_PASS_BVH_SELF_COPY` (on; `0` records them, as does the old
+//! `VICTORY_BVH_SELF_COPY=0`): the structure builder's copies onto
+//! themselves are not recorded.
 //!
 //! The title refits its ray-tracing structures in place. Its copy program
 //! (`CopyForBVHUpdate`, hash [`HASH`]) is then dispatched with the source and
@@ -56,7 +57,10 @@ impl State {
     /// `whole` is false for a dispatch counted in threads that ends inside a
     /// group.
     pub(super) fn bvh_self_copy_skips(&self, p: &HostPipeline, whole: bool) -> bool {
-        if !whole || !crate::asked_for!("VICTORY_BVH_SELF_COPY") {
+        if !whole
+            || !crate::toggled!("VICTORY_PASS_BVH_SELF_COPY")
+            || !crate::toggled!("VICTORY_BVH_SELF_COPY")
+        {
             return false;
         }
         let Some(stage) = p.stages.first() else {
@@ -93,7 +97,7 @@ impl State {
             tracing::info!(
                 skipped = n,
                 address = format_args!("{src:#x}"),
-                "VICTORY_BVH_SELF_COPY: structure copies onto themselves not recorded (they write back the bytes they read)"
+                "VICTORY_PASS_BVH_SELF_COPY: structure copies onto themselves not recorded (they write back the bytes they read)"
             );
         }
         true
