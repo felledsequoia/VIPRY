@@ -141,6 +141,19 @@ pub(crate) fn freed(at: usize, len: usize) {
     }
 }
 
+/// Whether `[at, at + len)` lies wholly inside one noted GPU-read-only interval.
+pub(crate) fn covered(at: usize, len: usize) -> bool {
+    let (start, Some(end)) = (at as u64, (at as u64).checked_add(len as u64)) else {
+        return false;
+    };
+    if len == 0 || BOUNDS[1].load(Ordering::Relaxed) < end || BOUNDS[0].load(Ordering::Relaxed) > start {
+        return false;
+    }
+    let all = GPU_READONLY.read().unwrap_or_else(|e| e.into_inner());
+    let i = all.partition_point(|&(_, b)| b <= start);
+    all.get(i).is_some_and(|&(a, b)| a <= start && end <= b)
+}
+
 /// `[start, start + len)` without its GPU-read-only parts: `None` when it has
 /// none (no allocation), else the GPU-writable ranges left (perhaps none).
 fn writable_subranges(start: u64, len: u64) -> Option<Vec<(u64, u64)>> {
@@ -214,6 +227,18 @@ mod tests {
         assert_eq!(writable_subranges((base + ro) as u64, rw as u64), None);
         freed(base, ro + rw);
         assert_eq!(writable_subranges(base as u64, total), None);
+    }
+
+    #[test]
+    fn covered_means_inside_one_interval() {
+        let base = 0x7e30_0000_0000usize;
+        title_memory_gpu_readonly(base + 0x1_0000, 0x4_0000);
+        assert!(covered(base + 0x1_0000, 0x4_0000));
+        assert!(covered(base + 0x2_0000, 0x1000));
+        assert!(!covered(base, 0x2_0000));
+        assert!(!covered(base + 0x3_0000, 0x4_0000));
+        assert!(!covered(base + 0x1_0000, 0));
+        freed(base, 0x10_0000);
     }
 
     #[test]

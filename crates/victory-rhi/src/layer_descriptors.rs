@@ -321,6 +321,11 @@ extern "win64" fn w_init() -> u64 {
         // Past regions A and B the ring keeps the write watch.
         victory_gpu::descriptor::split_main_heap(start as u64, size as u64);
     }
+    // Step 2: the constant ring, carved by this init, is memory the card only reads.
+    super::layer_ring::after_init(BASE.load(Relaxed), r64, |at, n| {
+        // SAFETY: inside the mapped image (the sites named lie in its code), read-only.
+        unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec()
+    });
     ok
 }
 fn fill_written(desc: usize, dest: usize) {

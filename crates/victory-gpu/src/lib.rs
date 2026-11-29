@@ -23,6 +23,8 @@ mod aspect;
 mod capture;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod cb_ring;
+#[cfg(windows)]
+mod const_ring;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use cb_ring::title_image;
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -200,6 +202,8 @@ pub use memory::{structure_copied, structure_extent, structure_extent_from};
 pub use shadow::title_memory_write_combined;
 #[cfg(windows)]
 pub use shadow::{title_memory_gpu_readonly, title_memory_gpu_writable};
+#[cfg(windows)]
+pub use const_ring::{Declared as ConstantRing, declare as constant_ring_declare};
 #[cfg(windows)]
 pub fn texture_memory_remapped(at: usize, len: usize) {
     descriptor::host::remapped(at, len);

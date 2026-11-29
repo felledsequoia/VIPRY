@@ -10,6 +10,7 @@
 
 pub mod descriptor_flush;
 pub mod layer_descriptors;
+pub mod layer_ring;
 pub mod layer_sites;
 pub mod layer_tracker;
 pub mod tracker_check;
