@@ -1310,7 +1310,7 @@ mod tests {
     #[test]
     fn refusals_are_counted_by_reason() {
         let source = include_str!("card_steps.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap_or("");
+        let code = source.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
         let mut found = 0;
         for key in ["Err(\"", "ok_or(\""] {
             for part in code.split(key).skip(1) {

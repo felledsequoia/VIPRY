@@ -1,4 +1,4 @@
-//! `VICTORY_UNSEEN_ALIAS=1` (off by default, read once): a write the guards
+//! `VICTORY_UNSEEN_ALIAS` (on by default, `0` turns it off; read once): a write the guards
 //! do not see (our own write into title memory, a file read the kernel does)
 //! also makes due the placed textures at the other addresses that show the
 //! same pages.
@@ -54,7 +54,8 @@ mod tests {
     }
 
     #[test]
-    fn off_unless_asked() {
-        assert!(!on());
+    fn on_unless_switched_off() {
+        // (the test run leaves the switch unset)
+        assert!(on());
     }
 }
