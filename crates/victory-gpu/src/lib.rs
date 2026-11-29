@@ -137,6 +137,7 @@ pub mod signature;
 #[cfg(windows)]
 pub mod streamline;
 mod switch;
+mod no_spin;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod ab;
 #[cfg(windows)]

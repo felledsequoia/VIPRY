@@ -1767,7 +1767,7 @@ pub(crate) fn hot() -> passes_hot::Hot {
 fn spin(there: impl Fn() -> bool) {
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let most = *MOST.get_or_init(|| std::env::var("VICTORY_WIDE_SPIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0));
-    if most == 0 {
+    if most == 0 || crate::no_spin::on() {
         return;
     }
     let began = std::time::Instant::now();

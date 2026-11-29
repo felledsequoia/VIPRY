@@ -36,11 +36,12 @@ fn awake(hot: usize, since: u64, most: u64) -> bool {
 
 /// Whether an idle helper is to stay awake now.
 pub(crate) fn stay_awake(workers: &Workers) -> bool {
-    awake(
-        workers.hot.load(Ordering::Acquire),
-        now_us().saturating_sub(workers.busy_at.load(Ordering::Relaxed)),
-        us(),
-    )
+    !crate::no_spin::on()
+        && awake(
+            workers.hot.load(Ordering::Acquire),
+            now_us().saturating_sub(workers.busy_at.load(Ordering::Relaxed)),
+            us(),
+        )
 }
 
 /// While held, the helpers of [`super::wide`] are kept awake.

@@ -161,6 +161,9 @@ impl Fast {
     }
 
     fn spin_for_batch(&self, last_gen: u64) -> bool {
+        if crate::no_spin::on() {
+            return false;
+        }
         let start = Instant::now();
         while start.elapsed().as_micros() < SPIN_US {
             let g = self.epoch.load(Ordering::Acquire);
