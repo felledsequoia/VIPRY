@@ -26,7 +26,7 @@ use victory_gpu::keybinds::control as bind;
 mod auto_a;
 // F1's CONTROLS and MOUSE AND KEYBOARD: which devices the title is given, and the mouse and keys read as a pad.
 mod controls;
-pub(crate) use controls::{Controls, controls, pads_only};
+pub(crate) use controls::{Controls, controls, note_input, pad_active, pads_only};
 #[cfg(windows)]
 pub(crate) mod mnk;
 // A pad's buttons move F1's menu (`VICTORY_MENU_PAD`).
@@ -558,6 +558,17 @@ impl Hub {
     }
 }
 
+/// MOUSE AND KEYBOARD beside pads: tells `controls::note_input` which was used just now.
+fn note_used(pads: &[Option<PadState>; PADS], keys: &[KeyState], mouse: Option<&MouseState>) {
+    if !controls::mnk_on() || controls() != Controls::Auto {
+        return;
+    }
+    let axes = |p: &PadState| [p.left_trigger, p.right_trigger, p.left_x, p.left_y, p.right_x, p.right_y];
+    let pad = pads.iter().flatten().any(|p| pad_active(p.buttons, axes(p)));
+    let keyboard = !keys.is_empty() || mouse.is_some_and(|m| m.buttons != 0);
+    note_input(pad, keyboard);
+}
+
 impl State {
     fn poll(
         &mut self,
@@ -571,6 +582,7 @@ impl State {
         let mut events = std::mem::take(&mut self.pending);
         // Pads only (F1's CONTROLS): no mouse and no keyboard device, so the title shows its
         // controller prompts.
+        note_used(&pads, &keys, mouse.as_ref());
         let pads_only = pads_only();
         let mouse = mouse.filter(|_| !pads_only);
         self.update(devices, MOUSE, mouse.map(Value::Mouse), now, &mut events);
@@ -1394,12 +1406,12 @@ mod host {
                 return None;
             }
             // XInput first; HID PS5 pads take the slots XInput leaves free (`VICTORY_DUALSENSE`: 0 off, 1 both).
-            // CONTROLS DUALSENSE: HID pads only. MOUSE AND KEYBOARD owns the first pad's place:
-            // no XInput pad plays then (the menu may still read one, below).
+            // CONTROLS DUALSENSE: HID pads only. MOUSE AND KEYBOARD is merged with the pads
+            // (`State::poll`), so XInput pads play beside it.
             if slot == 0 {
                 let mnk = super::mnk::enabled();
                 let dualsense_only = super::controls() == super::Controls::DualSense;
-                let xinput = if dualsense_only || mnk { [None; PADS] } else { std::array::from_fn(|slot| self.xinput(slot)) };
+                let xinput = if dualsense_only { [None; PADS] } else { std::array::from_fn(|slot| self.xinput(slot)) };
                 let mode = if dualsense_only { super::dualsense::Mode::Both } else { super::dualsense::mode() };
                 let previous_hid = self.hid_slots[0];
                 self.pads = super::dualsense::slots(mode, xinput, &mut self.hid_slots, super::dualsense::pads);

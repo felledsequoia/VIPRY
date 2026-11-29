@@ -60,7 +60,7 @@ impl Binds {
     /// The bindings file (`crate::mnk_bindings`, written from the shipped layout first when
     /// there is none), if MOUSE AND KEYBOARD is on in this run.
     pub(super) fn open() -> Option<Binds> {
-        if std::env::var_os("VICTORY_MNK").is_none_or(|v| v != "1") {
+        if std::env::var_os("VICTORY_MNK").is_some_and(|v| v == "0") {
             return None;
         }
         let file: PathBuf = crate::mnk_bindings::ensure()?;

@@ -103,7 +103,7 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_MENU_PAD", label: "MENU WITH CONTROLLER", values: &[("", "L3+R3 OPENS, PAD MOVES"), ("menu", "PAD MOVES (F1 OPENS)"), ("0", "OFF")], live: false },
     Item { var: "VICTORY_MOUSE_CAPTURE", label: "MOUSE CAPTURE", values: UNSET_ON, live: false },
     // Keys and sensitivity in bindings.ini next to the settings file (`crate::mnk_bindings`).
-    Item { var: "VICTORY_MNK", label: "MOUSE AND KEYBOARD", values: &[("", "OFF (PADS)"), ("1", "ON")], live: false },
+    Item { var: "VICTORY_MNK", label: "MOUSE AND KEYBOARD", values: UNSET_ON, live: false },
     Item { var: BINDS_ROW, label: "KEY BINDINGS", values: &[("", "ENTER OPENS")], live: false },
     Item { var: "VICTORY_IME_ENGLISH", label: "ENGLISH KEYBOARD", values: UNSET_ON, live: false },
     Item { var: "VICTORY_MENU_CONSOLE", label: "CONSOLE", values: &[("series-x", "SERIES X"), ("series-s", "SERIES S (FASTER)")], live: false },

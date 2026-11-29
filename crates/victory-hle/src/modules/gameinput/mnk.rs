@@ -211,7 +211,7 @@ fn load() -> Option<Bindings> {
 
 /// MOUSE AND KEYBOARD is on in F1 (`VICTORY_MNK=1`).
 pub(super) fn requested() -> bool {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("VICTORY_MNK").is_some_and(|v| v == "1"));
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("VICTORY_MNK").is_none_or(|v| v != "0"));
     *ON
 }
 
