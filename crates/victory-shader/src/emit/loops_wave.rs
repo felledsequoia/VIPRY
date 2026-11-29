@@ -33,7 +33,9 @@ fn loops_wave(native: &NativeProgram) -> bool {
         match std::env::var("VICTORY_LOOPS_WAVE").ok().as_deref().map(str::trim) {
             Some("1") => 1,
             Some("2") => 2,
-            _ => 0,
+            Some("0") => 0,
+            // On by default for wave64 programs on a 32-wide host.
+            _ => 1,
         }
     });
     match mode {

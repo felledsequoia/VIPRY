@@ -20,7 +20,7 @@ pub(super) fn on() -> bool {
     if let Some(on) = TEST_TICKET.with(|c| c.get()) {
         return on;
     }
-    std::env::var_os("VICTORY_THREAD_TICKET").is_some_and(|v| v == "1")
+    std::env::var_os("VICTORY_THREAD_TICKET").is_none_or(|v| v != "0")
 }
 
 /// The first console thread of this host wave, with the counter in `slot`.
