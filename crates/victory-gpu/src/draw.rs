@@ -27,6 +27,7 @@ use crate::pipeline::host::HostPipeline;
 mod bvh_self_copy;
 mod early_skip;
 mod fresh_bits;
+mod pass_cap;
 mod sample_mask;
 
 /// Shader interface metadata shared by every pipeline variant and draw.
@@ -3475,6 +3476,12 @@ impl State {
             )
         };
 
+        // A frame's ordinary runs share a cap of time (`pass_cap`).
+        let span = pass_cap::limit(
+            span,
+            crate::frame::current(),
+            !required && !baking && sync.is_none() && !(catchup && on_time >= 1024),
+        );
         let began = std::time::Instant::now();
         HEAP_TEXTURE_REST[7].fetch_add(began.duration_since(entered).as_nanos() as u64, Ordering::Relaxed);
         // The frame's pass, the early one, or the one before a bake.
