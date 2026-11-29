@@ -41,7 +41,7 @@ use nan_scrub::nan_scrub;
 mod hdr_clamp;
 use hdr_clamp::hdr_clamp;
 #[cfg(test)]
-pub(super) use nan_scrub::TEST_SCRUB;
+pub(super) use nan_scrub::{TEST_SCRUB, TEST_SCRUB_INF};
 #[cfg(test)]
 pub(super) use hdr_clamp::TEST_HDR_CLAMP;
 #[cfg(test)]
