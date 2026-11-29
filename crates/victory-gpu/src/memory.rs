@@ -327,6 +327,14 @@ fn quiet() -> Quiet {
     })
 }
 
+/// Drops the per-heap run record of a released host view heap: a later heap
+/// made at the same address must not be taken for one that already has the
+/// run (its slots would be views of nothing).
+#[cfg(windows)]
+pub(crate) fn release_heap(key: usize) {
+    HEAPS.write().unwrap_or_else(|e| e.into_inner()).remove(&key);
+}
+
 /// Per host view heap (by address): the first slot of its run, and how many
 /// copies have their view there. Written under the mutex after the views
 /// are in the heap, read there and by a quiet call ([`quiet`]).
