@@ -260,6 +260,9 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
     if !wait_resident() {
         return Ok(());
     }
+    if mapped_wave::on() {
+        return mapped_wave::mapped(device);
+    }
     let started = std::time::Instant::now();
     let mut aside = ASIDE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: plain object creation; the objects the list names are kept.
@@ -4082,6 +4085,7 @@ mod settle_room;
 mod send;
 mod send_part;
 mod prelude_pool;
+mod mapped_wave;
 pub(crate) mod allocator_trim;
 mod upq;
 mod upload_pool;
