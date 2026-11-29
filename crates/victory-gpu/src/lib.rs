@@ -73,6 +73,8 @@ mod host;
 pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The keys of the keyboard's stand-in gamepad, which the F1 menu changes.
 pub mod keybinds;
+/// Where the F1 menu saves its settings, and how a start takes them back.
+pub mod saved_settings;
 #[cfg(windows)]
 mod indirect;
 #[cfg(windows)]

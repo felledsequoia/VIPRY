@@ -29,6 +29,7 @@ pub use victory_gpu::console;
 /// DLSS and frame generation (`VICTORY_DLSS`, `VICTORY_FRAMEGEN`).
 #[cfg(windows)]
 pub use victory_gpu::streamline;
+pub use victory_gpu::saved_settings;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use victory_gpu::replay;
 

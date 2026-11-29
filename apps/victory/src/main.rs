@@ -14,6 +14,7 @@ mod play;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
+mod saved;
 mod shader;
 mod translate;
 #[cfg(windows)]
@@ -223,6 +224,9 @@ fn main() -> Result<()> {
     // Started with nothing after its name (a double click): play.
     let bare = std::env::args_os().len() == 1;
     let cli = if bare && cfg!(windows) { Cli::parse_from(["victory", "play"]) } else { Cli::parse() };
+    // What the F1 menu saved: put over this start's environment (a start by `run`, as under
+    // Proton), and a shader cache clearing it asked for.
+    saved::at_start(&cli.command);
     // Play puts its settings into the environment and names its log file
     // before anything else is set up.
     #[cfg(windows)]
