@@ -80,14 +80,20 @@ pub(crate) fn row<const N: usize, const DETILE: bool>(
     bytes: usize,
 ) {
     let whole = bytes / N;
-    if DETILE {
-        let chunks = src[tiled..].as_chunks::<N>().0;
+    // The chunks are of the whole tiled slice, so a run's chunk is at
+    // (row base + run offset) / N; a base off the chunk grid copies byte runs.
+    if !tiled.is_multiple_of(N) {
+        for i in 0..whole {
+            super::copy_run::<DETILE>(src, dst, tiled + runs.offset(i), linear + i * N, N);
+        }
+    } else if DETILE {
+        let chunks = src.as_chunks::<N>().0;
         let rows = dst[linear..][..bytes].as_chunks_mut::<N>().0;
         for (i, out) in rows.iter_mut().enumerate().take(whole) {
             *out = chunks[(tiled + runs.offset(i)) / N];
         }
     } else {
-        let chunks = dst[tiled..].as_chunks_mut::<N>().0;
+        let chunks = dst.as_chunks_mut::<N>().0;
         let rows = src[linear..][..bytes].as_chunks::<N>().0;
         for (i, input) in rows.iter().enumerate().take(whole) {
             chunks[(tiled + runs.offset(i)) / N] = *input;
@@ -140,5 +146,38 @@ mod tests {
             spanning |= mip.width as usize > per_tile * elements;
         }
         assert!(shifted && spanning);
+    }
+
+    /// Detiling every mip gives each texel the bytes at its own tiled
+    /// address, rows past the first included (the row base is counted once).
+    #[test]
+    fn detiled_rows_take_each_texel_from_its_address() {
+        let layout = Layout::new(&Desc {
+            dimension: Dimension::Tex2d,
+            width: 1031,
+            height: 777,
+            depth: 1,
+            mips: 10,
+            element_bytes: 16,
+            block: 4,
+            samples: 1,
+            swizzle: Swizzle::SW_64KB_D,
+        })
+        .unwrap();
+        let tiled: Vec<u8> = (0..layout.size as usize).map(|i| (i ^ (i >> 8) ^ (i >> 16)) as u8).collect();
+        let n = layout.desc.element_bytes as usize;
+        for (mip, m) in layout.mips.iter().enumerate() {
+            let pitch = m.width as usize * n;
+            let mut linear = vec![0u8; pitch * m.height as usize];
+            layout.detile(&tiled, mip as u32, 0, &mut linear, pitch, 0).unwrap();
+            let (_, inner) = layout.split(0);
+            for y in 0..m.height {
+                for x in 0..m.width {
+                    let at = (m.offset + layout.row(m, y, inner)) as usize + layout.column(m, x) as usize;
+                    let out = y as usize * pitch + x as usize * n;
+                    assert_eq!(&linear[out..out + n], &tiled[at..at + n], "mip {mip} x {x} y {y}");
+                }
+            }
+        }
     }
 }
