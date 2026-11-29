@@ -46,10 +46,12 @@ fn allocate(len: usize) -> super::Upload {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Kind, Upload};
+
     /// The fallback's memory is zeroed, as a fresh arena is.
     #[test]
     fn heap_memory_is_zeroed() {
-        let super::Upload(super::Kind::Heap(bytes)) = super::allocate(8) else {
+        let Upload(Kind::Heap(bytes)) = super::allocate(8) else {
             panic!("expected heap memory");
         };
         assert_eq!(bytes, vec![0; 8]);
