@@ -51,9 +51,9 @@ mod tests {
     /// The fallback's memory is zeroed, as a fresh arena is.
     #[test]
     fn heap_memory_is_zeroed() {
-        let Upload(Kind::Heap(bytes)) = super::allocate(8) else {
+        let Upload(Kind::Heap(ref bytes)) = super::allocate(8) else {
             panic!("expected heap memory");
         };
-        assert_eq!(bytes, vec![0; 8]);
+        assert_eq!(bytes.as_slice(), &[0; 8]);
     }
 }
