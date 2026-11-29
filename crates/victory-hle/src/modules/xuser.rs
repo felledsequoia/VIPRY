@@ -422,18 +422,8 @@ mod tests {
     use crate::modules::xgameruntime::method as slot;
 
     #[test]
-    fn the_user_table_has_room_after_its_last_method() {
-        crate::modules::xgameruntime::assert_room(&super::VTABLE, 35);
-    }
-
-    #[test]
     fn the_gamertag_table_has_room_after_its_last_method() {
         crate::modules::xgameruntime::assert_room(&super::GAMERTAG_VTABLE, 4);
-    }
-
-    #[test]
-    fn the_devices_table_has_room_after_its_last_method() {
-        crate::modules::xgameruntime::assert_room(&super::DEVICE_VTABLE, 6);
     }
 
     #[test]

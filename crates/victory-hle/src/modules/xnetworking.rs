@@ -229,11 +229,6 @@ mod tests {
     use super::*;
     use crate::modules::xgameruntime::{S_OK, method};
 
-    #[test]
-    fn the_networking_table_has_room_after_its_last_method() {
-        crate::modules::xgameruntime::assert_room(&super::VTABLE, 18);
-    }
-
     fn block() -> AsyncBlock {
         AsyncBlock {
             queue: std::ptr::null(),

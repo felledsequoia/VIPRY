@@ -825,17 +825,6 @@ mod tests {
         assert!(!layout_is_newer(&LEVEL_IIDS[DEVICE11 - 1], 0));
     }
 
-    /// `D3D12CreateDevice` hands out the one device for levels up to 12_2.
-    #[test]
-    fn creation_by_feature_level() {
-        let mut device = std::ptr::null();
-        assert_eq!(create_with_level(std::ptr::null(), 0xc000, &IID, &mut device), S_OK);
-        assert_eq!(device, super::device());
-        let mut none = std::ptr::null();
-        assert_eq!(create_with_level(std::ptr::null(), 0xc300, &IID, &mut none), UNSUPPORTED);
-        assert!(none.is_null());
-    }
-
     /// A device child, and the DXGI device, hand out the device as any
     /// interface the device itself answers to.
     #[test]

@@ -262,8 +262,12 @@ pub extern "system" fn UninitializeApiImpl() {
     tracing::info!("UninitializeApiImpl");
 }
 
+/// A null out pointer, as `IUnknown::QueryInterface` reports it.
+pub const E_POINTER: HRESULT = 0x8000_4003_u32 as i32;
+
 /// The object for an implemented (provider, interface id); others fail,
-/// each pair logged once.
+/// each pair logged once. A null `out` fails with `E_POINTER`, as
+/// `QueryInterface` does, and is not logged as an area we lack.
 pub extern "system" fn QueryApiImpl(
     provider: *const Guid,
     iid: *const Guid,
@@ -290,9 +294,10 @@ pub extern "system" fn QueryApiImpl(
         .iter()
         .flat_map(|area| area.iter())
         .find(|(p, i, _)| (*p, *i) == (provider, iid));
-    if let Some(&(_, _, object)) = found
-        && !out.is_null()
-    {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    if let Some(&(_, _, object)) = found {
         // SAFETY: checked non-null; the title passes room for a pointer.
         unsafe { out.write((object as *const Object).cast_mut().cast()) };
         return S_OK;
