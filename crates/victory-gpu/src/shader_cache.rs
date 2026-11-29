@@ -34,6 +34,9 @@ use victory_shader::emit::{HostShader, StaticSampler, UserData};
 use victory_shader::resource::RootIndexedView;
 use victory_shader::{HwStage, RootType};
 
+mod sample_mask;
+pub(crate) use sample_mask::host_shader_masked;
+
 static CACHE: OnceLock<Cache> = OnceLock::new();
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
@@ -136,6 +139,9 @@ fn build() -> [u8; 32] {
             "VICTORY_SPLIT_LDS_COALESCE",
             "VICTORY_WAVE_ZERO_MASK",
             "VICTORY_THREAD_TICKET",
+            // Which draws ask for a masked twin; a cached plain translation
+            // must not hide the switch.
+            "VICTORY_SAMPLE_MASK",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
