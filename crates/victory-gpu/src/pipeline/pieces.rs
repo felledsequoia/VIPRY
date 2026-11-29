@@ -40,15 +40,14 @@ use super::host::GraphicsState;
 use super::{Shader, hand_out, shader_of};
 use crate::object::{HRESULT, Iid, This};
 
-/// Whether `VICTORY_PIPELINE_PIECES=1` is set: the switch that makes
-/// pipelines from the pieces of the console's two creation methods. Off by
-/// default. It is read here once so that `device::unknown_pipeline` and
+/// Whether pipelines are made from the pieces of the console's two creation
+/// methods: on unless `VICTORY_PIPELINE_PIECES=0`. It is read here once so that `device::unknown_pipeline` and
 /// `pipeline::use_pipeline_cache` see the same answer; the latter starts
 /// the index of the pipeline book (`known::prime`) that lets a pipeline
 /// from pieces match the stock hash lists.
 pub(crate) fn asked() -> bool {
     static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ASKED.get_or_init(|| std::env::var("VICTORY_PIPELINE_PIECES").is_ok_and(|v| v == "1"))
+    *ASKED.get_or_init(enabled)
 }
 
 /// A piece of a description: where it is in title memory and how long.
@@ -165,11 +164,12 @@ fn compute_container(d: &ComputeDesc) -> Result<Vec<u8>, Refusal> {
     filled(draft, d.code, d.metadata)
 }
 
-/// `VICTORY_PIPELINE_PIECES=1`, read once (device.rs makes the pipelines
-/// from pieces under the same switch).
+/// Whether `VICTORY_PIPELINE_PIECES` leaves pipelines from pieces on: it does
+/// unless it is `0`. Read once (device.rs makes the pipelines from pieces under
+/// the same switch).
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_PIPELINE_PIECES").is_ok_and(|v| v == "1"))
+    *ON.get_or_init(|| !std::env::var("VICTORY_PIPELINE_PIECES").is_ok_and(|v| v.trim() == "0"))
 }
 
 /// Whether `container` is one made from pieces (it has their part).
@@ -186,7 +186,7 @@ pub(crate) fn is_pieces(container: &[u8]) -> bool {
 const UNTRANSLATED: &str = "pieces-untranslated.bin";
 
 /// `VICTORY_PIPELINE_PIECES_REFUSE_UNTRANSLATED=1`, read once, off by
-/// default, and only with `VICTORY_PIPELINE_PIECES=1`: a stage that did not
+/// default, and only while pieces are on (`VICTORY_PIPELINE_PIECES`): a stage that did not
 /// translate in an earlier run of this translator is refused at creation,
 /// and the ones that fail now are added to the list. The run that first
 /// meets such a stage still drops its draws; the next one does not make it.
