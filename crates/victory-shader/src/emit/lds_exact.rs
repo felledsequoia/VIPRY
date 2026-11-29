@@ -41,7 +41,7 @@ pub(super) fn switch() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LDS_EXACT").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LDS_EXACT").is_none_or(|v| v != "0"))
 }
 
 thread_local! {

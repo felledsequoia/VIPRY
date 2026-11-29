@@ -19,7 +19,7 @@ use super::{ALIVE, SPARE, Spare};
 /// Whether the switch is on.
 pub(super) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SPARE_TRIM").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SPARE_TRIM").is_none_or(|v| v != "0"))
 }
 
 /// Bytes freed since the start.

@@ -13,7 +13,7 @@ const GIB: u64 = 1 << 30;
 
 /// Whether the switch is on.
 pub(crate) fn on() -> bool {
-    std::env::var_os("VICTORY_MEMORY_CARD_BIG").is_some_and(|v| v == "1")
+    std::env::var_os("VICTORY_MEMORY_CARD_BIG").is_none_or(|v| v != "0")
 }
 
 /// The most, in bytes, when `VICTORY_MEMORY_CARD_MB` is unset: `usual` (what the

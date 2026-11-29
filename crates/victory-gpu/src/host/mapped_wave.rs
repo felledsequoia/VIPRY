@@ -22,7 +22,7 @@ use super::*;
 /// Whether the switch is on.
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_MAPPED_WAVE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MAPPED_WAVE").is_none_or(|v| v != "0"))
 }
 
 struct State {

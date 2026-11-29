@@ -17,7 +17,7 @@ use super::BLOCK;
 /// Whether `VICTORY_UNSEEN_ALIAS=1`.
 fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_UNSEEN_ALIAS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_UNSEEN_ALIAS").is_none_or(|v| v != "0"))
 }
 
 /// The blocks named by `shown` (per written block, the blocks that show its

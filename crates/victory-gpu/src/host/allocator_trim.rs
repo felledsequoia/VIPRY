@@ -27,7 +27,7 @@ pub(crate) fn seconds() -> Option<u64> {
     static S: OnceLock<Option<u64>> = OnceLock::new();
     *S.get_or_init(|| {
         std::env::var_os("VICTORY_ALLOCATOR_TRIM")
-            .is_some_and(|v| v == "1")
+            .is_none_or(|v| v != "0")
             .then(|| seconds_of(std::env::var("VICTORY_ALLOCATOR_TRIM_S").ok().as_deref()))
     })
 }

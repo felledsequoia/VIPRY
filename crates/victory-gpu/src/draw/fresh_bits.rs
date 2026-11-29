@@ -25,7 +25,8 @@ pub(super) struct Ready {
 }
 
 pub(super) fn on() -> bool {
-    crate::asked_for!("VICTORY_FRESH_BITS")
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FRESH_BITS").is_none_or(|v| v != "0"))
 }
 
 static IDS: Mutex<Option<HashMap<Reader, u8>>> = Mutex::new(None);

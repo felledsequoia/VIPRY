@@ -14,7 +14,7 @@ use super::{HostShader, ShaderError, lower};
 /// Whether `VICTORY_WAVE_WIDE_FALLBACK=1`.
 pub(super) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_WIDE_FALLBACK").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_WIDE_FALLBACK").is_none_or(|v| v != "0"))
 }
 
 thread_local! {

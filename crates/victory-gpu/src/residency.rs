@@ -151,7 +151,7 @@ pub(crate) fn pressured() -> bool {
 /// Off unless `VICTORY_HOST_TEXTURE_SWEEP=1`: without it only the card's rule applies.
 pub(crate) fn host_texture_idle_ms() -> Option<u64> {
     static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_HOST_TEXTURE_SWEEP").is_some_and(|v| v == "1")) {
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_HOST_TEXTURE_SWEEP").is_none_or(|v| v != "0")) {
         return None;
     }
     host_texture_idle_for(headroom()?, total_physical())
