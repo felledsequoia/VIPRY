@@ -17,6 +17,7 @@ use windows::core::{Interface, PCSTR};
 use super::{Shader, Translated};
 use crate::host::host;
 
+mod linear_scope;
 mod sample_mask;
 
 /// A stream's graphics state, owned (the title's stream lives only for the
@@ -1190,7 +1191,12 @@ impl HostPipeline {
                 let descs: Option<Vec<D3D12_SAMPLER_DESC>> = t
                     .static_samplers
                     .iter()
-                    .map(|s| table_sampler(s, aniso_point_mip_supported))
+                    .map(|s| {
+                        table_sampler(s, aniso_point_mip_supported).map(|mut d| {
+                            d.Filter = D3D12_FILTER(linear_scope::static_filter(shader, d.Filter.0 as u32) as i32);
+                            d
+                        })
+                    })
                     .collect();
                 let block = descs.as_deref().and_then(|d| sampler_block(d).map(|offset| (offset, d.len() as u32)));
                 if let Some((offset, n)) = block {
@@ -1223,7 +1229,7 @@ impl HostPipeline {
             super::samplers::know(&t.static_samplers);
             for (n, s) in t.static_samplers.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
-                    Filter: D3D12_FILTER(s.filter_for_host(aniso_point_mip_supported) as i32),
+                    Filter: D3D12_FILTER(linear_scope::static_filter(shader, s.filter_for_host(aniso_point_mip_supported)) as i32),
                     AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
                     AddressV: D3D12_TEXTURE_ADDRESS_MODE(s.address[1] as i32),
                     AddressW: D3D12_TEXTURE_ADDRESS_MODE(s.address[2] as i32),
