@@ -39,8 +39,11 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Input_XboxController",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# Diagnostics only: recording our own audio (`modules::audio::capture`).
-windows = { workspace = true, optional = true, features = [
+# Host FidelityFX uses the same D3D12 interfaces as victory-gpu (`modules::fidelityfx::pc`);
+# in diagnostics builds recording our own audio (`modules::audio::capture`).
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
     "Win32_Media_Audio",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
@@ -48,7 +51,7 @@ windows = { workspace = true, optional = true, features = [
     "Win32_System_Variant",
 ] }
 # `#[implement]` names it.
-windows-core = { workspace = true, optional = true }
+windows-core = { workspace = true }
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -59,7 +62,7 @@ windows-sys = { workspace = true, features = ["Win32_UI_Shell"] }
 
 [features]
 # Debugging switches (scripted keys and the like).
-diagnostics = ["victory-gpu/diagnostics", "victory-loader/diagnostics", "dep:windows", "dep:windows-core"]
+diagnostics = ["victory-gpu/diagnostics", "victory-loader/diagnostics"]
 # Pass the optional allocator through to victory-gpu.
 mimalloc = ["victory-gpu/mimalloc"]
 

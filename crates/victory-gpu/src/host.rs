@@ -2641,6 +2641,8 @@ impl Step {
 /// the upload buffers its GPU commands read, kept until the list is reset.
 #[derive(Default)]
 struct Deferred {
+    /// The camera of the title's velocity pass in this list's command order (FSR 4 frame generation).
+    framegen_camera: crate::streamline::fsr::camera::Recording,
     /// Destination, source, bytes.
     copies: Vec<Step>,
     uploads: Vec<ID3D12Resource>,
@@ -3160,7 +3162,7 @@ pub(crate) fn line_state() -> Option<(Option<(usize, Option<u64>, u64, bool)>, u
 }
 
 /// Why flights were settled ([`LATE_STATS`]' places from 2 on).
-const WHY_SYNC: usize = 2;
+pub(crate) const WHY_SYNC: usize = 2;
 const WHY_CARD_DONE: usize = 3;
 const WHY_VALUE: usize = 4;
 const WHY_STALE: usize = 5;
@@ -6406,8 +6408,11 @@ impl Host {
         // present tags the latest (frame generation).
         for run in runs {
             let id = run.take_upscale();
-            if id != 0 {
-                crate::streamline::submitted(id);
+            if crate::streamline::fsr::ml_active() {
+                let camera = std::mem::take(&mut run.deferred().framegen_camera);
+                crate::streamline::submitted(id, Some(camera));
+            } else if id != 0 {
+                crate::streamline::submitted(id, None);
             }
             let id = run.take_hudless();
             if id != 0 {
@@ -8621,8 +8626,16 @@ impl HostList {
         self.deferred().textures.contains(&key)
     }
 
+    /// Record the velocity-pass camera in this list's command order.
+    pub(crate) fn record_framegen_camera(&self, record: impl FnOnce(&mut crate::streamline::fsr::camera::Recording)) {
+        record(&mut self.deferred().framegen_camera);
+    }
+
     /// The list recorded upscaling `id` (`crate::streamline`).
     pub(crate) fn mark_upscale(&self, id: u64) {
+        if crate::streamline::fsr::ml_active() {
+            self.record_framegen_camera(|camera| camera.mark_upscale());
+        }
         self.upscale.store(id, Ordering::Relaxed);
     }
 
@@ -10611,7 +10624,7 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
-const BUFFERS: u32 = 2;
+pub(crate) const BUFFERS: u32 = 2;
 
 struct Presenter {
     swap_chain: IDXGISwapChain3,
@@ -11301,6 +11314,7 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::streamline::resizing();
+            crate::streamline::fsr::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -11573,6 +11587,8 @@ impl Host {
                     size: [width, height],
                     hdr_blend,
                 },
+                // (The title's movie planes are told to the layer apart: `note_movie_plane`.)
+                false,
             );
             // The copy into the back buffer went to the send thread
             // (`VICTORY_SEND_THREAD=1`): Present puts work on the same queue,
@@ -11655,14 +11671,24 @@ impl Host {
                 Flags: crate::present::tearing::chain_flags(tearing).0 as u32,
                 ..desc
             };
+            // FSR 3 frame generation (where DLSS Frame Generation does not run):
+            // FidelityFX's frame interpolation swap chain.
+            let fsr = crate::streamline::fsr::swap_chain(&factory, &self.device, &self.queue, hwnd, &own_desc);
+            if let Some(chain) = &fsr {
+                // Its system Alt+Enter hangs the interpolation swap chain: ours turns it into
+                // borderless full screen instead.
+                if let Ok(parent) = chain.GetParent::<IDXGIFactory1>() {
+                    let _ = parent.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+                }
+            }
             // With frame generation, through Streamline's factory proxy and
             // on its queue proxy: the swap chain is its proxy.
-            let proxied = crate::streamline::swap_chain_factory(&factory).map(|(proxy, queue)| {
+            let proxied = if fsr.is_some() { None } else { crate::streamline::swap_chain_factory(&factory) }.map(|(proxy, queue)| {
                 proxy
                     .CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None)
                     .and_then(|s| s.cast::<IDXGISwapChain3>())
             });
-            let swap_chain = match proxied {
+            let swap_chain = if let Some(chain) = fsr { chain } else { match proxied {
                 Some(Ok(swap_chain)) => {
                     crate::streamline::swap_chain_made(true, None);
                     // Frame generation must be off across a change between
@@ -11682,7 +11708,7 @@ impl Host {
                 None => crate::streamline::present_hooked(
                     factory.CreateSwapChainForHwnd(&self.queue, hwnd, &own_desc, None, None)?.cast::<IDXGISwapChain3>()?,
                 ),
-            };
+            } };
             // HDR10 output (`VICTORY_HDR`): colour space and metadata for the chain just made
             if crate::hdr::active() {
                 crate::hdr::set_swap_chain(&swap_chain);

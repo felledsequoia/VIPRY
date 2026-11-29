@@ -1165,6 +1165,12 @@ pub(crate) fn presents() -> (u64, u64) {
     (FRAMES.load(Ordering::Relaxed), PRESENTS_DONE.load(Ordering::Relaxed))
 }
 
+/// The frame a list recorded now will be presented with. Used to lease movie
+/// frame generation off in presents, not wall-clock milliseconds.
+pub(crate) fn frame_count() -> u64 {
+    FRAMES.load(Ordering::Relaxed)
+}
+
 #[cfg(feature = "diagnostics")]
 pub(crate) fn presented() -> u64 {
     FRAMES.load(Ordering::Relaxed)
