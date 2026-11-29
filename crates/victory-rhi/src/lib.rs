@@ -1,6 +1,6 @@
 //! `victory-rhi`: replacements for functions of the title's renderer backend (retail build, fixed addresses).
 //!
-//! Ported from cyberclanker/victory-rhi (GPL-3.0), reduced to what layer 1 (the descriptor layer) needs: the site
+//! Ported from cyberclanker/victory-rhi (GPL-3.0), reduced to what layer 1 (the descriptor layer) and layer 2 (the texture state tracker, `layer_tracker`) need: the site
 //! (an address in the image and the bytes expected there), the jump, the trampolines for wrapped functions, and the
 //! layer itself (`layer_descriptors`). A site names the bytes expected at its address; another build, or bytes
 //! already changed, leaves the function alone and says so. The first 12 bytes of a replaced function become
@@ -11,7 +11,12 @@
 pub mod descriptor_flush;
 pub mod layer_descriptors;
 pub mod layer_sites;
+pub mod layer_tracker;
+pub mod tracker_check;
+pub mod tracker_model;
+pub mod tracker_plan;
 pub mod tramp;
+pub mod usage_maps;
 pub mod wrap;
 
 unsafe extern "system" {
@@ -130,6 +135,7 @@ pub fn install(base: usize, size: usize, site: &Site, target: usize, kind: Kind)
 /// Installs the layers whose switches are on. Called once, before the title runs.
 pub fn install_hooks(base: usize, size: usize) {
     layer_descriptors::install(base, size);
+    layer_tracker::install(base, size);
 }
 
 #[cfg(test)]
