@@ -1,4 +1,4 @@
-//! `VICTORY_QUERY_ZERO=1` (off by default): `image_get_resinfo` of a 1D or 2D
+//! `VICTORY_QUERY_ZERO` (on; `=0` turns it off): `image_get_resinfo` of a 1D or 2D
 //! view reads 0, not 1, for the extent the view has no such axis for (the
 //! depth of a 2D texture, the height of a 1D one). A cube keeps its fallback of
 //! 1 for the depth. The console returns 0 there; a program that divides by or
@@ -10,14 +10,14 @@
 
 use super::*;
 
-/// Whether `VICTORY_QUERY_ZERO=1`.
+/// Whether `VICTORY_QUERY_ZERO` is not `0` (on by default).
 fn query_zero() -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_QUERY_ZERO.get() {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUERY_ZERO").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_QUERY_ZERO").is_none_or(|v| v != "0"))
 }
 
 #[cfg(test)]

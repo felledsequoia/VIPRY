@@ -8,7 +8,7 @@
 //! the whole picture white at some angles, so infinities are made 0 too.
 //! Not what the console does, so it is a switch.
 //!
-//! `VICTORY_NAN_SCRUB_INF=1` (off by default, with the scrub on) holds an
+//! `VICTORY_NAN_SCRUB_INF` (on; `=0` makes an infinity 0 as before; with the scrub on) holds an
 //! infinity at 65504 with its sign instead of 0: the brightest pixels stay
 //! bright (no black sun disc) and nothing infinite reaches bloom or exposure.
 //! Ported from mandy 9c31718bc (reimplemented on `Lower::finite_or_held`).
@@ -37,7 +37,7 @@ pub(super) fn nan_scrub() -> bool {
 /// The bits of 65504.0, the largest finite 16-bit float.
 const HALF_MAX: u32 = 0x477F_E000;
 
-/// Whether `VICTORY_NAN_SCRUB_INF=1` (off by default): with the scrub on, an
+/// Whether `VICTORY_NAN_SCRUB_INF` is not `0` (on by default): with the scrub on, an
 /// infinity is held at 65504 with its sign instead of made 0. NaN is 0 either way.
 fn hold_infinity() -> bool {
     #[cfg(test)]
@@ -45,7 +45,7 @@ fn hold_infinity() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_NAN_SCRUB_INF").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NAN_SCRUB_INF").is_none_or(|v| v != "0"))
 }
 
 #[cfg(test)]

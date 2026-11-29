@@ -1,4 +1,4 @@
-//! `VICTORY_NULL_VIEW_SIZE=1` (off by default): a slot that shows nothing reads
+//! `VICTORY_NULL_VIEW_SIZE` (on; `=0` turns it off): a slot that shows nothing reads
 //! as one texel and one level where a program computes a texture's size from
 //! its descriptor's dwords.
 //!
@@ -9,18 +9,18 @@
 //! and one level, so each count is taken as at least 1 before the one is
 //! taken off. A view that shows a texture reads as before.
 //!
-//! Ported from mandy f80377682 (GPL-3.0). Part of the shader cache key.
+//! Ported from mandy f80377682 (GPL-3.0). On by default. Part of the shader cache key.
 
 use super::*;
 
-/// Whether `VICTORY_NULL_VIEW_SIZE=1`.
+/// Whether `VICTORY_NULL_VIEW_SIZE` is not `0` (on by default).
 fn null_view_size() -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_NULL_VIEW_SIZE.get() {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_NULL_VIEW_SIZE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NULL_VIEW_SIZE").is_none_or(|v| v != "0"))
 }
 
 #[cfg(test)]

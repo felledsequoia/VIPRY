@@ -164,11 +164,12 @@ fn the_size_of_a_null_texture_is_one_texel() {
     let views = [View::Texture(1, 1, &one), View::NullTexture, View::RawUav(2)];
     let was = lower::TEST_NULL_VIEW_SIZE.replace(Some(true));
     let shader = build(&words, (8, 0)).expect("translates");
-    lower::TEST_NULL_VIEW_SIZE.set(was);
     for (label, got) in run(&shader, &views) {
         assert_eq!(got[..2], [1, 1], "{label}");
     }
+    lower::TEST_NULL_VIEW_SIZE.set(Some(false));
     let before = build(&words, (8, 0)).expect("translates");
+    lower::TEST_NULL_VIEW_SIZE.set(was);
     for (label, got) in run(&before, &views) {
         assert_eq!(got[..2], [65536, 65536], "{label}: without the floor");
     }
@@ -542,8 +543,10 @@ fn the_nan_scrub_makes_bad_floats_in_an_image_store_zero() {
     ];
     let program = |scrub: bool| {
         super::lower::TEST_SCRUB.set(Some(scrub));
+        super::lower::TEST_SCRUB_INF.set(Some(false));
         let shader = build(&[TABLE, &words, STORE].concat(), (8, 0)).expect("translates");
         super::lower::TEST_SCRUB.set(None);
+        super::lower::TEST_SCRUB_INF.set(None);
         shader
     };
     let (off, on) = (program(false), program(true));

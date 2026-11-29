@@ -1,21 +1,21 @@
-//! `VICTORY_DIV_ZERO_FIRST=1` (off by default): the result of the console's
+//! `VICTORY_DIV_ZERO_FIRST` (on; `=0` turns it off): the result of the console's
 //! division fix-up (`v_div_fixup_f32`) settles a zero or infinite operand
 //! before a NaN quotient. A NaN quotient (from the Newton steps) of a division
 //! by an infinity must give 0, and of a finite number by 0 infinity; made
 //! infinity whenever the quotient was NaN, a division by infinity gave infinity.
 //!
-//! Ported from coolfox 2b2b00fab (GPL-3.0; nawnie). Part of the shader cache key.
+//! Ported from coolfox 2b2b00fab (GPL-3.0; nawnie). On by default. Part of the shader cache key.
 
 use super::*;
 
-/// Whether `VICTORY_DIV_ZERO_FIRST=1`.
+/// Whether `VICTORY_DIV_ZERO_FIRST` is not `0` (on by default).
 fn div_zero_first() -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_DIV_ZERO_FIRST.get() {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_DIV_ZERO_FIRST").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DIV_ZERO_FIRST").is_none_or(|v| v != "0"))
 }
 
 #[cfg(test)]
