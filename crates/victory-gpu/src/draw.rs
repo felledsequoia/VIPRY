@@ -27,6 +27,7 @@ use crate::pipeline::host::HostPipeline;
 mod bvh_self_copy;
 mod early_skip;
 mod fresh_bits;
+pub(crate) mod inline_packets;
 mod pass_cap;
 mod sample_mask;
 

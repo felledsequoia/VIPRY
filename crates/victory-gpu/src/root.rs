@@ -174,6 +174,8 @@ struct RootSignature {
     object: Object,
     /// The serialized form, kept for translating pipelines later.
     blob: Vec<u8>,
+    /// The type of each root parameter, for the inline packet headers (`crate::list::packets`).
+    kinds: Option<std::sync::Arc<[u8]>>,
 }
 
 /// Device method.
@@ -193,9 +195,21 @@ pub(crate) extern "system" fn create(
     tracing::debug!(size, "root signature");
     let root = Box::new(RootSignature {
         object: Object::new(&FUNCTIONS),
+        kinds: crate::list::root_parameter_kinds(&blob).map(Into::into),
         blob,
     });
     object::hand_out(ROOT_SIGNATURE, root, iid, &ROOT_SIGNATURE_IIDS, out)
+}
+
+/// The root parameter types (0 table, 1 constants, 2 CBV, 3 SRV, 4 UAV) of `this`, if it is a root signature of
+/// ours with a description we can read.
+#[cfg(windows)]
+pub(crate) fn parameter_kinds(this: This) -> Option<std::sync::Arc<[u8]>> {
+    if !is_ours(this) {
+        return None;
+    }
+    // SAFETY: `is_ours` found one of our root signatures.
+    unsafe { &*this.cast::<RootSignature>() }.kinds.clone()
 }
 
 /// Whether `this`, a word out of title memory, is a root signature of

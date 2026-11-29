@@ -12,8 +12,8 @@
 //! shortcut: only vertex plus pixel pipelines from streams and compute
 //! pipelines get host pipelines; mesh, tessellation and geometry stages,
 //! and the plain graphics description, keep their containers only. The 32-byte
-//! packet after the header stays zero: titles only copy it inline, which
-//! our null command-list limits keep from running.
+//! packet after the header holds a packet that names the pipeline: titles
+//! copy it inline, and `crate::list::packets` decodes it.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::collections::HashMap;
@@ -673,9 +673,12 @@ pub(crate) fn builder_runs() -> bool {
     true
 }
 
-#[repr(C)]
+// Aligned to 16: the title's inline code copies the packet at +0x10 with aligned loads (`crate::list::packets`).
+#[repr(C, align(16))]
 struct Pipeline {
     object: Object,
+    /// The packet the title copies into a list inline (bytes 0x10..0x2C of the object): ours names the pipeline
+    /// ([`crate::list::pipeline_packet`]), set once the object has its place; the rest stays zero.
     packet: [u32; 8],
     /// Each used stage's container.
     shaders: Vec<Arc<Shader>>,
@@ -912,7 +915,7 @@ fn hand_out(
             make::ahead(&host);
         }
     }
-    let pipeline = Box::new(Pipeline {
+    let mut pipeline = Box::new(Pipeline {
         object: Object::new(&FUNCTIONS),
         packet: [0; 8],
         #[cfg(windows)]
@@ -933,6 +936,8 @@ fn hand_out(
         #[cfg(all(windows, feature = "diagnostics"))]
         skip: std::sync::atomic::AtomicU8::new(0),
     });
+    let at = std::ptr::from_ref::<Pipeline>(&pipeline) as u64;
+    pipeline.packet[..7].copy_from_slice(&crate::list::pipeline_packet(at));
     object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
 }
 

@@ -34,6 +34,10 @@ mod idle_trim;
 #[cfg(windows)]
 pub(crate) use idle_trim::trimmed as trimmed_lists;
 mod sample_mask;
+mod packet_decode;
+mod packets;
+
+pub(crate) use packet_decode::{pipeline_packet, root_parameter_kinds};
 
 const ALLOCATOR_IIDS: [Iid; 4] = [
     guid(
@@ -116,12 +120,18 @@ struct List {
     object: Object,
     kind: u32,
     /// The put pointer, then the plain, draw, API and unbiased API limits:
-    /// all zero, so every inline check fails.
+    /// all zero (every inline check fails: each command is a call), or, with
+    /// room ([`packets`]), the pointer in the list's packet memory and limits
+    /// near its end for draws and for state.
     put: [u64; 5],
     reserved: [u32; 64],
-    /// State the inline code keeps for building packets; unused by us.
+    /// Four flag bytes the title keeps (0x140..0x143), then the root
+    /// argument header tables: the title reads `0x144 + 4 x index` (graphics)
+    /// and `0x344 + 4 x index`; the headers are ours ([`packets`]).
+    flags: [u8; 4],
     graphics_root_headers: [u32; 128],
     compute_root_headers: [u32; 128],
+    /// The pipeline packet the title copies in: 32 bytes from 0x544.
     pipeline_shadow: [u32; 8],
     /// Newer titles' lists are larger: the title's state flush
     /// (title+0x32786) copies a pipeline's 32 bytes to +0x544..+0x564 and
@@ -148,6 +158,8 @@ struct List {
     /// ([`thin`]; then there is no `host`).
     #[cfg(windows)]
     thin: thin::Front,
+    /// Memory for the title's inline packets ([`packets`]).
+    room: packets::Room,
 }
 
 /// One part of a title list cut at its waits: the waits the queue stands
@@ -158,7 +170,10 @@ struct Part {
     host: crate::host::HostList,
 }
 const _: () = assert!(offset_of!(List, put) == 0x18);
-const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
+const _: () = assert!(offset_of!(List, flags) == 0x140);
+const _: () = assert!(offset_of!(List, graphics_root_headers) == 0x144);
+const _: () = assert!(offset_of!(List, compute_root_headers) == 0x344);
+const _: () = assert!(offset_of!(List, pipeline_shadow) == 0x544);
 
 /// Runs `f` with the host list and draw state of a title list, if there
 /// is a host GPU.
@@ -266,6 +281,8 @@ fn host_list_held<'a>(this: This) -> Option<&'a crate::host::HostList> {
     if this.is_null() {
         return None;
     }
+    // What the title wrote inline comes first, in its order.
+    packets::drain(this);
     // SAFETY: the title passes one of our lists.
     unsafe { (*this.cast::<List>()).host.as_ref() }
 }
@@ -430,6 +447,7 @@ fn cut(this: This, wait: ValueWait) {
     if this.is_null() {
         return;
     }
+    packets::drain(this);
     // SAFETY: the title passes one of our lists; a list is recorded by one
     // thread at a time and is not submitted while it records.
     let list = unsafe { &mut *this.cast_mut().cast::<List>() };
@@ -718,6 +736,7 @@ fn boxed(kind: u32, pipeline: This, thin: bool) -> Box<List> {
         kind,
         put: [0; 5],
         reserved: [0; 64],
+        flags: [0; 4],
         graphics_root_headers: [0; 128],
         compute_root_headers: [0; 128],
         pipeline_shadow: [0; 8],
@@ -743,9 +762,18 @@ fn boxed(kind: u32, pipeline: This, thin: bool) -> Box<List> {
         gate: Vec::new(),
         #[cfg(windows)]
         thin: Default::default(),
+        room: packets::Room::new(false),
     });
     #[cfg(not(windows))]
     let _ = pipeline;
+    #[allow(unused_mut)]
+    let mut list = list;
+    #[cfg(windows)]
+    {
+        // Room for inline packets only where the commands reach a host list.
+        list.room = packets::Room::new(!thin && list.host.is_some());
+        packets::arm(&mut list);
+    }
     list
 }
 
@@ -784,6 +812,8 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         return E_INVALIDARG;
     }
     let _called = crate::timeline::span("the title's list Reset");
+    // What it holds unrun goes with the recording.
+    packets::discard(this);
     // A wait recorded and never submitted goes with the recording.
     VALUE_WAITS
         .lock()
@@ -808,6 +838,11 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         host.reset();
         state.reset(pipeline);
     });
+    #[cfg(windows)]
+    {
+        // SAFETY: as above.
+        packets::arm(unsafe { &mut *this.cast_mut().cast::<List>() });
+    }
     crate::pipeline::bound(pipeline);
     #[cfg(not(windows))]
     let _ = this;
@@ -2488,8 +2523,8 @@ const METHODS: [(usize, *const ()); 52] = [
     (25, set_pipeline as *const ()),              // 0xc8
     (26, barrier as *const ()),                   // 0xd0
     (32, state::heaps as *const ()),              // 0x100
-    (33, ignored_state as *const ()),             // 0x108 compute root signature
-    (34, ignored_state as *const ()),             // 0x110 graphics root signature
+    (33, packets::compute_root as *const ()),     // 0x108 compute root signature
+    (34, packets::graphics_root as *const ()),    // 0x110 graphics root signature
     (35, state::compute_table as *const ()),      // 0x118
     (36, state::graphics_table as *const ()),     // 0x120
     (37, state::compute_constant as *const ()),   // 0x128
@@ -2611,7 +2646,7 @@ mod tests {
         let hr = create_list(null, 0, 0, allocator, null, &LIST_IIDS[1], &mut list);
         assert_eq!(hr, S_OK);
         // What the title's inline draw checks: put < draw limit.
-        // SAFETY: the list is 0x560 bytes.
+        // SAFETY: the list is 0x564 bytes and more.
         let (put, draw_limit, api_limit) = unsafe {
             let at = |o: usize| list.cast::<u8>().add(o).cast::<u64>().read();
             (at(0x18), at(0x28), at(0x30))
