@@ -215,6 +215,42 @@ fn the_depth_of_a_2d_query_is_zero_with_query_zero() {
     }
 }
 
+/// `VICTORY_DIV_ZERO_FIRST=1`: a division fix-up whose quotient is NaN gives 0
+/// for a division by infinity (infinity before).
+#[test]
+fn the_division_fixup_settles_an_infinite_denominator_before_a_nan_quotient() {
+    let mov = |n: u32, src: u32| 0x7E00_0200 | n << 17 | src;
+    let words = [
+        TABLE,
+        &[
+            mov(1, 255),
+            0x7FC0_0000, // v1 = NaN (the quotient)
+            mov(2, 255),
+            0x7F80_0000, // v2 = +inf (the denominator)
+            mov(3, 242), // v3 = 1.0 (the numerator)
+            0xD55F_0001, // v_div_fixup_f32 v1, v1, v2, v3
+            0x040E_0501,
+            0x7E08_0501, // v_readfirstlane_b32 s4, v1
+            0xBE85_0380, // s_mov_b32 s5, 0
+        ],
+        STORE,
+    ]
+    .concat();
+    let one = [[0.0; 4]; 1];
+    let views = [View::Texture(1, 1, &one), View::Texture(1, 1, &one), View::RawUav(2)];
+    let was = lower::TEST_DIV_ZERO_FIRST.replace(Some(true));
+    let first = build(&words, (8, 0)).expect("translates");
+    lower::TEST_DIV_ZERO_FIRST.set(Some(false));
+    let before = build(&words, (8, 0)).expect("translates");
+    lower::TEST_DIV_ZERO_FIRST.set(was);
+    for (label, got) in run(&first, &views) {
+        assert_eq!(got[..2], [0, 0], "{label}: 1 / infinity");
+    }
+    for (label, got) in run(&before, &views) {
+        assert_eq!(got[..2], [0x7F80_0000, 0], "{label}: without the switch");
+    }
+}
+
 /// Without the height nothing tells a 2D texture from the others: taken for
 /// one, as most are. A volume's depth or an array's layers are no 2D
 /// texture's.

@@ -43,6 +43,9 @@ mod null_view_size;
 mod query_zero;
 #[cfg(test)]
 pub(super) use query_zero::TEST_QUERY_ZERO;
+mod div_zero_first;
+#[cfg(test)]
+pub(super) use div_zero_first::TEST_DIV_ZERO_FIRST;
 #[cfg(test)]
 pub(super) use null_view_size::TEST_NULL_VIEW_SIZE;
 use hdr_clamp::hdr_clamp;
@@ -9061,17 +9064,14 @@ impl<'a> Lower<'a> {
                 let both_inf = self.s.m.bin(c, Bin::And, n_inf, d_inf);
                 let both_zero = self.s.m.bin(c, Bin::And, n_zero, d_zero);
                 let invalid = self.s.m.bin(c, Bin::Or, both_inf, both_zero);
-                let make_inf = {
-                    let t = self.s.m.bin(c, Bin::Or, n_inf, d_zero);
-                    self.s.m.bin(c, Bin::Or, t, q_nan)
-                };
+                let make_inf = self.s.m.bin(c, Bin::Or, n_inf, d_zero);
                 let make_zero = self.s.m.bin(c, Bin::Or, d_inf, n_zero);
                 let signed_q = self.s.m.bin(c, Bin::Or, sign, q_abs);
                 let signed_inf = self.s.m.bin(c, Bin::Or, sign, kinf);
                 let n_qnan = self.s.m.bin(c, Bin::Or, ni, kqnan_bit);
                 let d_qnan = self.s.m.bin(c, Bin::Or, di, kqnan_bit);
-                let r = self.s.m.select(c, make_zero, sign, signed_q);
-                let r = self.s.m.select(c, make_inf, signed_inf, r);
+                // `VICTORY_DIV_ZERO_FIRST` (`div_zero_first.rs`).
+                let r = self.div_pick(make_zero, make_inf, q_nan, [sign, signed_q, signed_inf]);
                 let r = self.s.m.select(c, invalid, kneg_qnan, r);
                 let r = self.s.m.select(c, d_nan, d_qnan, r);
                 let r = self.s.m.select(c, n_nan, n_qnan, r);
