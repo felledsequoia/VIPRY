@@ -210,6 +210,24 @@ pixels with red and blue both 25 above green).
 - GI, RT-f1962613: ActivateRays (39f0e9aeb156a61c) is translated and bound
   ("first bind ... hash=39f0e9"), no device lost, no magenta. The wall is darker
   still. Not judged: the RT-off row of the same exe was not run.
-- Next: off, bvh, gi and the HDR clamp B on one exe (RT-036c3ad0, every port up
-  to 036c3ad06), queued as L5-*.
+  Cause: `ambient.rs` `on()` turned the stand-in (and its filter of the probes'
+  magenta/violet leftovers) off as soon as the builder ran; with
+  ACTIVATE_RAYS=0 no probe gets rays, so the probes' memory reaches the picture.
+  Fix: b334b45ef `VICTORY_AMBIENT_UNTIL_RAYS=1` (off), which keeps the stand-in
+  in that case; queued as L6-rt-off / L6-rt-bvh-untilrays on RT-b334b45e.
 
+Same rows on one exe, RT-036c3ad0 (every port up to 036c3ad06):
+
+| row | added env | fps | ms | gpu ms | against off | device lost / Xid / panic | wall luma | paper magenta |
+|---|---|---|---|---|---|---|---|---|
+| L5-rt-off | - | 10.7 | 93.5 | 40.0 | - | 0 | 35.7 | 0.0% |
+| L5-rt-bvh | BVH_BUILDER=1 ACTIVATE_RAYS=0 | 10.4 | 96.4 | 45.0 | +3.1% | 0 | 22.2 | **5.2%** |
+| L5-rt-gi | BVH_BUILDER=1 ACTIVATE_RAYS=1 WAVE_WHY=1 | 10.0 | 100.1 | 46.3 | **+7.1%** | 0 | 18.8 | 0.0% |
+
+- BVH build: within 5% and nothing lost, but the magenta wall is there again
+  (5.2%): **fails** until the until-rays row says otherwise.
+- GI (ActivateRays bound, no device lost, no magenta): **fails** on time, 7.1%
+  over the off row; the wall is half as bright (18.8 against 35.7; no pixel under
+  4, so dark, not black). The stand-in is off in this row (its light is 0.8 of
+  the estimate in VIPRY.env), so how much of that is the title's own GI with
+  rays is not known.
