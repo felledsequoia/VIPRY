@@ -99,8 +99,12 @@ fn pairing_changes_only_the_width_the_host_refuses() {
         [20, 24, 40].map(|at| u32::from_le_bytes(psv[at..at + 4].try_into().unwrap()))
     };
 
-    assert!(emit(32, false).is_err(), "the host refuses this wave64 program");
-    assert_eq!(limits(&emit(32, true).unwrap()), [32, 32, 32]);
+    // On 32-lane waves a refusal of a lane read is retried wave-wide before pairing is
+    // tried (`needs_wave_wide`, on by default), so the program is no longer refused
+    // unpaired, and the paired switch gives the same wave-wide form: 64 threads to a group
+    // (`emit_paired` alone, used by the test above, still pairs).
+    assert_eq!(limits(&emit(32, false).expect("the wave-wide retry takes this program")), [32, 32, 64]);
+    assert_eq!(limits(&emit(32, true).unwrap()), [32, 32, 64]);
     let plain = emit(64, false).unwrap();
     assert_eq!(limits(&plain), [64, 64, 64]);
     assert_eq!(emit(64, true).unwrap(), plain);

@@ -14922,7 +14922,10 @@ mod tests {
                 .call_args("dx.op.createHandleFromHeap")
                 .map(|args| m.address_value(args[1], &[160, 2, 3]))
                 .collect();
-            assert_eq!(slots, [Some((160 + (2 << 5) + (3 << 5) + 32) >> 5)]);
+            // The load's handle and the buffer size's own non-uniform one
+            // (`size_view_handle`, always made for a buffer) read the same slot.
+            let slot = Some((160 + (2 << 5) + (3 << 5) + 32) >> 5);
+            assert_eq!(slots, [slot, slot]);
         }));
         lower_with(
             &resource::tests::TWO_TERM_TABLE_LOAD,
