@@ -1258,7 +1258,8 @@ const BATCHES: u32 = 8;
 
 /// A host command list and its allocator, always used together.
 pub(crate) struct HostList {
-    allocator: ID3D12CommandAllocator,
+    /// Its command allocator and when it was made ([`allocator_trim`]).
+    allocator: Mutex<(ID3D12CommandAllocator, u64)>,
     /// With barriers held and joined (`rec`).
     pub(crate) list: rec::Rec,
     /// Work for submission time, in recorded order.
@@ -4029,6 +4030,7 @@ fn late_line(frames: f64) {
     crate::port_cbv::log(frames);
     crate::cbv_shadow::log(frames);
     prelude_pool::log();
+    allocator_trim::log();
     crate::watch::port_guard_line(frames);
     crate::picked::log(frames);
     #[cfg(feature = "diagnostics")]
@@ -4080,6 +4082,7 @@ mod settle_room;
 mod send;
 mod send_part;
 mod prelude_pool;
+pub(crate) mod allocator_trim;
 mod upq;
 mod upload_pool;
 mod send_thread;
@@ -4490,7 +4493,7 @@ impl Host {
                 );
             }
             Ok(HostList {
-                allocator,
+                allocator: Mutex::new((allocator, now_ms())),
                 list: rec::Rec::new(list),
                 deferred: Mutex::default(),
                 scratch: Mutex::default(),
@@ -7057,9 +7060,11 @@ impl HostList {
         } else {
             // SAFETY: the list is not executing.
             let reset = unsafe {
-                self.allocator
-                    .Reset()
-                    .and_then(|()| self.list.Reset(&self.allocator, None))
+                let mut held = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
+                let (allocator, made) = &mut *held;
+                // (`VICTORY_ALLOCATOR_TRIM=1`: an old one is taken anew.)
+                let fresh = allocator_trim::refresh(allocator, made);
+                (if fresh { Ok(()) } else { allocator.Reset() }).and_then(|()| self.list.Reset(&*allocator, None))
             };
             if let Err(e) = reset {
                 fail(format_args!("a host command list did not reset ({e})"));
