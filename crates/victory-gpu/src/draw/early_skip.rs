@@ -1,5 +1,5 @@
-//! `VICTORY_EARLY_SKIP_WORLD=1`: no early texture pass in a world frame
-//! (off by default).
+//! No early texture pass in a world frame (on by default;
+//! `VICTORY_EARLY_SKIP_WORLD=0` turns it off).
 //!
 //! `State::early_textures` runs the texture pass at a frame's first draw so
 //! that slots shaders pick by index are on the card before the title bakes
@@ -17,9 +17,10 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Whether the switch is on.
+/// Whether the skip is on (`VICTORY_EARLY_SKIP_WORLD=0`: off, as before).
 fn on() -> bool {
-    crate::asked_for!("VICTORY_EARLY_SKIP_WORLD")
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_EARLY_SKIP_WORLD").is_none_or(|v| v != "0"))
 }
 
 /// Frames the early pass was skipped, for the first log line.
@@ -38,7 +39,7 @@ pub(super) fn skip(host: &crate::descriptor::host::HostHeap, frame: u64) -> bool
     }
     let n = SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
     if n.is_power_of_two() {
-        tracing::info!(frame, skipped = n, "world frame: the early texture pass is left to the heap pass (VICTORY_EARLY_SKIP_WORLD=1)");
+        tracing::info!(frame, skipped = n, "world frame: the early texture pass is left to the heap pass (VICTORY_EARLY_SKIP_WORLD=0: not)");
     }
     true
 }
