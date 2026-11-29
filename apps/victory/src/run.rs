@@ -62,11 +62,21 @@ pub fn run(
     // FidelityFX path, which DLSS takes over (`native_1440p::prepare_upscaler`).
     let asked = victory_hle::streamline::Asked::from_env().map_err(anyhow::Error::msg)?;
     let available = victory_hle::streamline::init(&asked);
+    // FSR 4 (F1, FRAME GEN TYPE): the host's FidelityFX upscaler takes the title's upscale, and
+    // AMD's frame generation presents (`VICTORY_PC_FSR=1`, `VICTORY_FSR_FRAMEGEN=4`).
+    let pc_fsr = execute
+        && !available.dlss
+        && std::env::var("VICTORY_PC_FSR").as_deref() == Ok("1")
+        && victory_hle::modules::fidelityfx::init_pc(&asked.fidelityfx_dir);
+    let pc_fg4 = pc_fsr && asked.fsr_framegen && victory_hle::streamline::enable_host_fsr4(&asked.fidelityfx_dir);
+    if pc_fsr {
+        println!("upscaling      PC FidelityFX; experimental FSR 4 frame generation {}", if pc_fg4 { "requested" } else { "off" });
+    }
     // `VICTORY_FSR_PATH=1`: the title's FidelityFX path at VICTORY_DLSS_MODE's
     // scale with its own FidelityFX upscaling (no Streamline): DLSS's
     // comparison, and on Series X what that path alone looks like.
     let fsr_path = std::env::var_os("VICTORY_FSR_PATH").is_some_and(|v| v == "1");
-    let upscaler = (available.dlss || available.framegen || fsr_path).then_some(asked.mode);
+    let upscaler = (available.dlss || available.framegen || available.fsr_framegen || pc_fsr || fsr_path).then_some(asked.mode);
     if fsr_path && !asked.any() {
         println!("upscaling      the title's own FidelityFX at the {} scale (VICTORY_FSR_PATH=1)", asked.mode.name());
     }
@@ -77,6 +87,10 @@ pub fn run(
             if available.framegen { "on" } else if asked.framegen { "asked, not available" } else { "off" },
             upscaler.map(|m| format!(", scene at the {} scale ({})", m.name(), m.scale())).unwrap_or_default()
         );
+    }
+    // What this card does for frame generation (also on the picture for the first seconds).
+    for (i, line) in victory_hle::streamline::notice_at_start().iter().enumerate() {
+        println!("{}{line}", if i == 0 { "frame gen      " } else { "               " });
     }
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = victory_loader::prepare(&original)?;

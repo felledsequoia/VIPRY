@@ -9,6 +9,7 @@ mod census;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod hang_look;
 mod inspect;
+mod menu_env;
 #[cfg(windows)]
 mod play;
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -299,6 +300,11 @@ fn main() -> Result<()> {
             title_args,
         } => {
             victory_hle::runtime::set_title_args(title_args);
+            // MFG Unlocker, where F1 (or the settings) turned it on and DLSS frame generation is asked for.
+            #[cfg(windows)]
+            if execute {
+                menu_env::load_mfg();
+            }
             run::run(&exe, unimplemented, strict, execute, console)
         }
         #[cfg(all(windows, feature = "diagnostics"))]

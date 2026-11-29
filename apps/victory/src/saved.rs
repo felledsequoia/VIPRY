@@ -19,6 +19,8 @@ pub(crate) fn at_start(command: &Command) {
     }
     if run {
         saved::apply_to_env();
+        // F1's FRAME GEN TYPE, FORCE 3X ...: the switches the layer reads.
+        crate::menu_env::apply();
     }
     if saved::take_clear_request() {
         match victory_core::Config::load() {
