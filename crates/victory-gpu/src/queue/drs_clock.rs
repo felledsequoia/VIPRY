@@ -7,19 +7,19 @@
 //! overhead makes GPU intervals look longer than the frame-time target, which
 //! drives dynamic resolution down. Dividing the synthetic tick counter by an
 //! integer factor (> 1) keeps reported GPU intervals under the target so the
-//! title stays at full resolution. Off by default (`1`).
+//! title stays at full resolution. On by default (8).
 
 use std::sync::OnceLock;
 
-/// Integer divisor read from `VICTORY_GPU_TIMESTAMP_DIV`. Values <= 1 or
-/// unparseable disable scaling (return `1`).
+/// Integer divisor read from `VICTORY_GPU_TIMESTAMP_DIV`, 8 when unset.
+/// `1` or `0` turns scaling off.
 pub(super) fn divisor() -> u64 {
     static DIV: OnceLock<u64> = OnceLock::new();
     *DIV.get_or_init(|| {
         let div = std::env::var("VICTORY_GPU_TIMESTAMP_DIV")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(1)
+            .unwrap_or(8)
             .max(1);
         if div > 1 {
             tracing::info!(divisor = div, "VICTORY_GPU_TIMESTAMP_DIV enabled: scaling synthetic GPU timestamps");
