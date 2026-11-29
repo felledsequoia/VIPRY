@@ -78,6 +78,11 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
 use crate::object::This;
 
+/// A switch that is on unless it is `0`.
+fn switch_on(name: &str) -> bool {
+    std::env::var_os(name).is_none_or(|v| v != "0")
+}
+
 fn switch(name: &str) -> bool {
     let on = std::env::var_os(name).is_some_and(|v| v == "1");
     if on {
@@ -93,19 +98,19 @@ pub(crate) fn warn() -> bool {
     *ON.get_or_init(|| switch("VICTORY_MIP_WARN"))
 }
 
-/// `VICTORY_PACKED_LEVELS=1`: views start at the first level from which
+/// `VICTORY_PACKED_LEVELS` (on; `=0` off): views start at the first level from which
 /// every level is the texture's own, and the next texture's levels are
 /// zeros in its staging buffer.
 pub(crate) fn packed() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| switch("VICTORY_PACKED_LEVELS"))
+    *ON.get_or_init(|| switch_on("VICTORY_PACKED_LEVELS"))
 }
 
-/// `VICTORY_PARTIAL_MIP_CLAMP=1`: views start at the first level from which
+/// `VICTORY_PARTIAL_MIP_CLAMP` (on; `=0` off): views start at the first level from which
 /// every level is mapped.
 pub(crate) fn partial() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| switch("VICTORY_PARTIAL_MIP_CLAMP"))
+    *ON.get_or_init(|| switch_on("VICTORY_PARTIAL_MIP_CLAMP"))
 }
 
 /// Whether any of the three is on (textures are judged).

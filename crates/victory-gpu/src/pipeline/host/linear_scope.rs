@@ -1,9 +1,10 @@
-//! `VICTORY_STATIC_SAMPLERS_LINEAR` (off by default): the immediate samplers
+//! `VICTORY_STATIC_SAMPLERS_LINEAR` (on for `PS_Composite`; `=0` off): the immediate samplers
 //! of some of the title's shaders filter linearly in minification,
 //! magnification and mips (anisotropic ones keep their filter; the reduction
 //! and comparison bits stay, so a point comparison becomes a linear one).
 //!
-//! - unset, empty or `0`: none; every sampler filters as the title's code says.
+//! - unset: `PS_Composite`, the tonemap alone (on by default).
+//! - empty or `0`: none (off); every sampler filters as the title's code says.
 //! - `1`: those of every program. The title point-samples on purpose (depth
 //!   aware upsamples of the fog, TAA taps), so this gives light rims at
 //!   silhouettes; use the list below.
@@ -62,7 +63,7 @@ pub(super) fn linear_filter(filter: u32) -> u32 {
 pub(super) fn static_filter(shader: &Shader, filter: u32) -> u32 {
     static SCOPE: std::sync::OnceLock<LinearScope> = std::sync::OnceLock::new();
     let scope = SCOPE.get_or_init(|| {
-        let scope = LinearScope::parse(&std::env::var("VICTORY_STATIC_SAMPLERS_LINEAR").unwrap_or_default());
+        let scope = LinearScope::parse(&std::env::var("VICTORY_STATIC_SAMPLERS_LINEAR").unwrap_or_else(|_| "PS_Composite".to_owned()));
         if scope != LinearScope::None {
             tracing::info!(?scope, "VICTORY_STATIC_SAMPLERS_LINEAR: immediate samplers made linear");
         }

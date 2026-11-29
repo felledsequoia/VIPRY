@@ -1,4 +1,4 @@
-//! `VICTORY_AMBIENT_FLOOR=<level>` (off by default; with `VICTORY_AMBIENT`
+//! `VICTORY_AMBIENT_FLOOR=<level>` (0.4 by default, `=0` off; with `VICTORY_AMBIENT`
 //! set): the estimate of the diffuse light is at least that warm fill,
 //! shaded in creases as the rest.
 //!
@@ -21,7 +21,7 @@ pub(super) fn level() -> f32 {
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(0.0)
+            .unwrap_or_else(|| if std::env::var_os("VICTORY_AMBIENT_FLOOR").is_none() { 0.4 } else { 0.0 })
     })
 }
 
