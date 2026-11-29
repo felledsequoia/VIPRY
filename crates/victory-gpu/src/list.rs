@@ -1137,6 +1137,8 @@ extern "system" fn copy_texture_region(
         let mut from = src;
         // Both sides are the same subresource of one host texture (set below).
         let mut same = false;
+        // The source's host description, for the destination-level clip.
+        let mut source_desc = None;
         let _upload; // keeps the source alive while this call records it
         #[cfg(feature = "diagnostics")]
         let mut read = None;
@@ -1173,6 +1175,10 @@ extern "system" fn copy_texture_region(
             let Some(texture) = crate::resource::host_resource(src.resource) else {
                 return;
             };
+            if crate::texture::copy_clip::on() {
+                // SAFETY: a live texture.
+                source_desc = Some(unsafe { texture.GetDesc() });
+            }
             // The same subresource of one host texture on both sides (two
             // title textures over one memory): not a copy the host allows.
             // The states and the copy are left out below; the rest is
@@ -1239,7 +1245,24 @@ extern "system" fn copy_texture_region(
         ensure_state(list, dst.resource, COPY_DEST);
         let mut to_location = dst;
         to_location.resource = to.as_raw().cast_const().cast();
-        let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
+        // SAFETY: the title's box has the layout of `[u32; 6]`.
+        let mut given = (!source_box.is_null()).then(|| unsafe { source_box.read_unaligned() });
+        if let Some(from_desc) = source_desc {
+            // SAFETY: a live destination texture.
+            let to_desc = unsafe { to.GetDesc() };
+            // A copy with no room in the level is left out.
+            if !crate::texture::copy_clip::apply(
+                &to_desc,
+                &from_desc,
+                dst.footprint.offset as u32,
+                src.footprint.offset as u32,
+                [x, y, z],
+                &mut given,
+            ) {
+                return;
+            }
+        }
+        let host_box = given.as_ref().map(|b| std::ptr::from_ref(b).cast::<D3D12_BOX>());
         #[cfg(feature = "diagnostics")]
         {
             let text = || {
