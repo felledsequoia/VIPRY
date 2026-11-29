@@ -6090,6 +6090,13 @@ impl<'a> Lower<'a> {
         if ordered {
             self.memory_fence();
         }
+        // The builder's parent-link stores of two rehydration programs (`bvh_links`): left out.
+        if name.contains("_store")
+            && matches!(inst.fields, Fields::Buffer { .. } | Fields::Image { .. } | Fields::Flat { .. })
+            && super::store_dropped_here(offset)
+        {
+            return Ok(());
+        }
         let r = match &inst.fields {
             Fields::Sop { .. } => self.sop(inst),
             Fields::Sopp { .. } if name == "s_barrier" && self.no_barrier.contains(&b) => Ok(()),

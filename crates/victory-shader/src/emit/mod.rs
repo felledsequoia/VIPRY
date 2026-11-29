@@ -81,6 +81,9 @@
 //!   It binds nothing.
 
 mod bitcode;
+mod bvh_links;
+#[cfg(test)]
+mod bvh_links_tests;
 mod container;
 #[cfg(all(test, windows))]
 mod cbv_tests;
@@ -135,6 +138,8 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use bitcode::census;
+pub use bvh_links::{dropped_stores, for_program};
+pub(crate) use bvh_links::store_dropped_here;
 pub use sampler::StaticSampler;
 pub use lower::{code_table_tail, host_settings, set_host_max_wave, set_host_rdna};
 pub use rect::rect_list_gs;
