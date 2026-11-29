@@ -1115,6 +1115,8 @@ mod spare;
 #[cfg(windows)]
 mod wait_each;
 #[cfg(windows)]
+mod wait_policy;
+#[cfg(windows)]
 pub(crate) mod pieces;
 
 /// Lets the pipeline library's mapped file go from memory when no pipeline

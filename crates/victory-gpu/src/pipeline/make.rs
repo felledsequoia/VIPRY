@@ -68,6 +68,10 @@ pub(crate) struct Pending {
     replayed: AtomicBool,
     /// Microseconds first uses waited for it, over all frames ([`super::wait_each`]).
     waited_us: AtomicU64,
+    /// Used up a frame's wait budget unmade ([`super::wait_policy`]).
+    missed_wait: super::wait_policy::Missed,
+    /// A ray-tracing resolve: never waited for ([`super::wait_policy::no_wait`]).
+    no_wait: bool,
 }
 
 /// Whether a compute shader of the pipeline carries `name`, a pipeline from
@@ -231,6 +235,7 @@ impl Pending {
         let screen = (graphics.as_ref().is_some_and(|g| g.screen_pass())
             && shaders.iter().all(|s| s.stage != "mesh"))
             || scene_input;
+        let no_wait = super::wait_policy::no_wait(named(&shaders, b"CS_RaytracingResolve"));
         let left_out = left_out(&shaders);
         if let Some(why) = left_out {
             super::left_out_log::note(&shaders, why);
@@ -254,6 +259,8 @@ impl Pending {
             usage: OnceLock::new(),
             replayed: AtomicBool::new(false),
             waited_us: AtomicU64::new(0),
+            missed_wait: Default::default(),
+            no_wait,
         }
     }
 
@@ -438,10 +445,7 @@ static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 fn wait_budget() -> Duration {
     static BUDGET: OnceLock<Duration> = OnceLock::new();
     *BUDGET.get_or_init(|| {
-        let millis = std::env::var("VICTORY_PIPELINE_WAIT_MS")
-            .ok()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .unwrap_or(500);
+        let millis = super::wait_policy::parse_wait_budget_ms(std::env::var("VICTORY_PIPELINE_WAIT_MS").ok().as_deref());
         tracing::info!(millis, "host pipeline wait budget per frame");
         Duration::from_millis(millis)
     })
@@ -520,7 +524,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             }
             STANDIN_MISSES.fetch_add(1, Ordering::Relaxed);
         }
-        wait(p, crate::frame::current());
+        if p.no_wait {
+            super::wait_policy::not_waited(WAITING.load(Ordering::Relaxed));
+        } else {
+            wait(p, crate::frame::current());
+        }
     }
     p.made.get()?.as_ref()
 }
@@ -612,6 +620,9 @@ fn wait(p: &Pending, frame: u64) {
     if budget.is_zero() || p.failed.load(Ordering::Acquire) || super::spare::given_up(p) {
         return;
     }
+    if !screen && p.missed_wait.skip() {
+        return;
+    }
     let own = if screen {
         Duration::MAX
     } else {
@@ -654,6 +665,7 @@ fn wait(p: &Pending, frame: u64) {
     let waited = started.elapsed().min(left);
     waiting.end();
     if !screen {
+        p.missed_wait.waited(waited, budget, p.made.get().is_some());
         p.waited_us.fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
     }
     super::drop_why::waited(started.elapsed(), p.made.get().is_some());
