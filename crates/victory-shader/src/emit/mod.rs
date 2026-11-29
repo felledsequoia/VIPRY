@@ -85,6 +85,7 @@ mod bvh_links;
 #[cfg(test)]
 mod bvh_links_tests;
 mod container;
+mod cost;
 #[cfg(all(test, windows))]
 mod cbv_tests;
 #[cfg(all(test, windows))]
