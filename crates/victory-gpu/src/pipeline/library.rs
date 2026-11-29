@@ -614,6 +614,7 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
                         tracing::info!(asked, bytes, ms = began.elapsed().as_millis() as u64, "pipeline library: whole file asked for at once (VICTORY_LIBRARY_PREFETCH=1)");
                     }
                 }
+                super::warm_serving::opened(true);
                 return Some(Library {
                     library,
                     _blob: blob,
@@ -630,6 +631,7 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
     // empty library is made: nothing reads them any more.
     drop(blob);
     let library = make(&[]).ok()?;
+    super::warm_serving::opened(false);
     Some(Library {
         library,
         _blob: Blob::None,

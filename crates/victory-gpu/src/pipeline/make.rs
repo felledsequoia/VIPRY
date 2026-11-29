@@ -72,6 +72,8 @@ pub(crate) struct Pending {
     missed_wait: super::wait_policy::Missed,
     /// A ray-tracing resolve: never waited for ([`super::wait_policy::no_wait`]).
     no_wait: bool,
+    /// The worker making it and the draws waiting ([`super::warm_serving`]).
+    boost: super::warm_serving::Boost,
 }
 
 /// Whether a compute shader of the pipeline carries `name`, a pipeline from
@@ -261,6 +263,7 @@ impl Pending {
             waited_us: AtomicU64::new(0),
             missed_wait: Default::default(),
             no_wait,
+            boost: Default::default(),
         }
     }
 
@@ -654,6 +657,7 @@ fn wait(p: &Pending, frame: u64) {
     }
     let waiting = crate::timeline::span("pipeline: first use waits for a host pipeline");
     let started = Instant::now();
+    p.boost.wait_begins();
     let (lock, done) = &DONE;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
     while p.made.get().is_none() && !p.failed.load(Ordering::Acquire) {
@@ -664,6 +668,7 @@ fn wait(p: &Pending, frame: u64) {
         held = done.wait_timeout(held, rest).unwrap_or_else(|e| e.into_inner()).0;
     }
     drop(held);
+    p.boost.wait_ends(p.made.get().is_none());
     let waited = started.elapsed().min(left);
     waiting.end();
     if !screen {
@@ -712,14 +717,16 @@ const MAKING: u8 = 4;
 /// dropping up to 2,900 draws a frame (run shaders-1).
 /// `VICTORY_PIPELINE_SLOW=0`: in the order the title creates them, as before.
 fn slow_limit() -> usize {
-    static LIMIT: OnceLock<usize> = OnceLock::new();
-    *LIMIT.get_or_init(|| {
+    static COLD: OnceLock<usize> = OnceLock::new();
+    let cold = *COLD.get_or_init(|| {
         if std::env::var_os("VICTORY_PIPELINE_SLOW").is_some_and(|v| v == "0") {
             usize::MAX
         } else {
             (worker_count(None, std::thread::available_parallelism().map_or(2, |n| n.get())) / 4).max(1)
         }
-    })
+    });
+    // Lifted while a warm library serves the run ([`super::warm_serving`]).
+    super::warm_serving::slow_limit(cold)
 }
 
 struct Queue {
@@ -1014,7 +1021,9 @@ pub(super) fn spawn_worker(name: String, screens_only: bool) -> bool {
             let slow = p.was_slow.load(Ordering::Relaxed);
             slot.begin(&p, slow);
             places.begin(&p, slow);
+            p.boost.begin(screens_only);
             p.make();
+            p.boost.end();
             places.end();
             // A spare that took this worker's place gave the slow count back.
             let replaced = slot.end();

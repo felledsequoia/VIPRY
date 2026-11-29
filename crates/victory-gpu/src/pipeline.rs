@@ -1116,6 +1116,8 @@ mod spare;
 mod wait_each;
 #[cfg(windows)]
 mod wait_policy;
+
+mod warm_serving;
 #[cfg(windows)]
 pub(crate) mod pieces;
 
