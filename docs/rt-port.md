@@ -182,3 +182,34 @@ no hash skip.
 | 97 | **Title-memory fault bound as a switch.** With RT the bound of 2,048 pages taken from faults is met in the first minute; then 130-500 pages a frame that walking programs touch have no copy. Switch plus log of dropped pages. Switch: `VICTORY_BVH_FAULTS_ALL=<n>`. | Project-507 `main` b0ba5faa56127f0baeba3bd2aa2acde749beac33 (docs e8232632cedbba8b6226c0b353445ec4aab68f28: "why the bound stays") | GPL-3.0-or-later | **yes, switch.** `memory.rs:109-118,1447` `VICTORY_MEMORY_FAULT_PAGES` (default 2048). The extra log of pages left without a copy is not there. | skip | skipped (see action) |
 | 98 | **Mandy's XDXR/DXR tooling and native BVH4 builder** (mandy: `tools/xdxr_bvh.py` NaN-inactive child, `tools/bvh_index.py`, bvh_rehydrate/bvh_match stage-writes; XDXR BVH4 record builder `runtime/shims/xbox_bvh_builder.cpp`; `D3D12 BuildRaytracingAccelerationStructure` and `CopyRaytracingAccelerationStructure` via `LEONIDA_RT_AS`). Switch: `LEONIDA_RT_AS`, `LEONIDA_RT_ENV_INIT`. | mandy `main` b93d2cc1638d52d5838df6d5ddbc97c1607877db (PR #272), 89d7dfcf5 (merge #598, in `fix/rt-null-barrier-clear` history), 1c58d6cfbc63ef3eb41d332c8aa443bb65ac4b4d, 9fd1aaed6677cb5f196c107c8b4477291547ba2a | GPL-3.0-or-later | **no, different architecture.** Our builder is the HLE one in `crates/victory-hle/src/modules/bvh_builder.rs`. | **skip.** Mandy's DXR work targets a native D3D12 runtime we do not use. | skipped (see action) |
 | 99 | Fork-specific, not RT: dispatches of more than 65,535 groups in x run in parts (blocky strip along the bottom of the frame on full-screen compute passes) / xel `main` feaf2a419b32269345ee8e0977672415e5bedb58 (myokex's fix, ZSlayerHQ/victory-world-runtime 4436f8f, 892d259); on by default; `VICTORY_DISPATCH_PARTS=0 / seen | all` | GPL-3.0-or-later | **no.** `draw.rs:4396-4403` clamps to 65,535 (`x.min(65_535)`). | **port**, adjacent to RT (full-screen passes), but not RT. Hand off to whoever owns picture faults. Shader cache key changes. | open |
+
+## Step 4: measured rows
+
+300 s bench rows (`bench/queue.txt`, WINEFSYNC=1, NaN scrub on, RT_MISS=1, every
+pass in `rt_off_hashes.txt` and `rt_work_off_hashes.txt` left out). Numbers from
+`linux/vbench.py` (median over frames with at least 1,000 draws); screen numbers
+from the shot taken 30 s before the end (640x360, mean luma; "paper" is the box
+440,120-520,260 on the wall right of the window, "magenta" the share of its
+pixels with red and blue both 25 above green).
+
+| row | exe | added env | fps | ms | gpu ms | device lost / Xid / panic | wall luma | paper magenta |
+|---|---|---|---|---|---|---|---|---|
+| 11 rows without RT, 2026-11-28 | various | - | - | - | - | - | 33.1-34.9 | 0.0% (one checked) |
+| L4-rt-off | RT-bc6e5e00 | - | 9.9 | 101.5 | 40.4 | 0 | 34.9 | 0.0% |
+| L4-rt-bvh | RT-bc6e5e00 | BVH_BUILDER=1 ACTIVATE_RAYS=0 | 10.1 | 99.4 | 42.2 | 0 | 23.8 | **18.8%** |
+| L4-rt-gi | RT-f1962613 | BVH_BUILDER=1 ACTIVATE_RAYS=1 WAVE_WHY=1 | 9.7 | 103.2 | 43.0 | 0 | 18.3 | 0.0% |
+| L4-rt-gi-loops | RT-f1962613 | as L4-rt-gi + LOOPS_WAVE=1 | 9.9 | 101.5 | - | 0 | 20.4 | 0.0% |
+
+- BVH build, RT-bc6e5e00: **fails**. The frame time is within 5% (99.4 against
+  101.5 ms) and nothing was lost, but the paper on the wall turns magenta (18.8% of
+  its pixels, 0% in every row without the builder) and the wall loses a third of
+  its light. Both rows bind the same pipelines and leave out the same 1,087; the
+  only change is that the builder's programs run, so traces that already run hit
+  real structures. "the ray-tracing structure builder runs: all of its programs
+  have host pipelines" is logged in the bvh row only.
+- GI, RT-f1962613: ActivateRays (39f0e9aeb156a61c) is translated and bound
+  ("first bind ... hash=39f0e9"), no device lost, no magenta. The wall is darker
+  still. Not judged: the RT-off row of the same exe was not run.
+- Next: off, bvh, gi and the HDR clamp B on one exe (RT-036c3ad0, every port up
+  to 036c3ad06), queued as L5-*.
+
