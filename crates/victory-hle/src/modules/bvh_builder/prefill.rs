@@ -21,7 +21,7 @@ pub(super) fn on() -> bool {
     *ON.get_or_init(|| {
         let enabled = std::env::var("VICTORY_BVH_PREFILL_SIZE")
             .ok()
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+            .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"));
         if enabled {
             tracing::info!("VICTORY_BVH_PREFILL_SIZE enabled: prefilling BVH compacted-size slots from prebuild info");
         }
