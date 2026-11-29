@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::OnceLock;
 
 /// Whether copies are cut (`VICTORY_COPY_CLIP=1`). Read once.
-pub(super) fn on() -> bool {
+pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_COPY_CLIP").is_some_and(|v| v == "1"))
 }
@@ -142,11 +142,11 @@ pub(crate) fn apply(
             source = ?(from_desc.Width, from_desc.Height, from_desc.Format.0, src_sub),
             given = ?*given,
             cut = ?clipped,
-            if index == 0 {
+            message = if index == 0 {
                 "a texture copy larger than its destination level was cut to it"
             } else {
                 "a texture copy larger than its destination level left out: nothing of it fits"
-            }
+            },
         );
     }
     if let Some(cut) = clipped {
