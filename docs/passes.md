@@ -15,14 +15,35 @@ frame lines show draws, dropped draws and CPU preparing, not pass cost), `docs/f
   Run must show: the log line `VICTORY_PASS_BVH_SELF_COPY: structure copies onto themselves not recorded`
   with a growing count, fewer dispatches a frame, no change in the picture.
 
+## Recognized, not replaced: pure clear and copy programs (`VICTORY_PASS_NATIVE`)
+
+`victory_shader::pass_kind` reads a program's GFX10 code and names it only when the text proves it: a
+**zero clear** (every store writes registers only `v_mov_b32 vN, 0` wrote; no loads, branches, exec masks
+or arithmetic on data) or a **copy** (every store writes registers a load put there, at the load's own
+unchanged address registers). `crates/victory-shader/examples/pass_scan.rs <known-shaders.bin>` lists them.
+Over the book of earlier runs (4,459 compute programs): **19 zero clears, 18 copies**; the rest have a bounds
+test, arithmetic or other work, and are `None`. Most of the clears are 1-thread (one 16-byte store) or
+8x8/16x16 groups over a typed buffer with no bounds test; the copies are 8x8/16x16 `image_load` -> `image_store`.
+Their hashes are in `draw/native_pass.rs` (`KNOWN`); a dispatch of one logs
+`VICTORY_PASS_NATIVE: a program that only ... (recognized from its code, not replaced)` with its group count,
+once, then at 1024, 2048, ... dispatches. Switch on by default; `=0` off. The hook changes nothing.
+
+Why nothing is replaced yet: (1) the set is 37 programs, mostly one-group clears, a dispatch that costs
+about what a `ClearUnorderedAccessView` does on this card; (2) the region a dispatch writes is the host's
+view of title memory (shadow buffers in windows, twin slots, refused or clamped views,
+`descriptor/host.rs`), and a clear must cover exactly that, so it has to be read out of that machinery per
+dispatch, together with the writeback bookkeeping `bind` does; (3) a typed copy is a copy only when the
+source and destination formats agree, which only the bound views show; (4) no run says which of the 37 are
+dispatched, how often and at what size. A run with the log line gives (4); then a replacement for the
+largest dispatched ones (`CopyTextureRegion` for same-format 2D copies) is worth its risk.
+
 ## Candidates, ranked (not done)
 
 1. Stochastic reflections upscale (phases 88-111, `0x1258AE0`, `0x2622EB0`): a console-side upscale of a
    reduced-resolution reflection; could be a plain bilinear/bicubic stretch. Needs shader dumps to show it is
    only a resample (it filters by depth/normal, so likely not a pure stretch). Unsafe without that.
-2. Clear/copy compute programs in the main scene (phases 62-80): no names, no shader dumps of the
-   translator in this tree to prove "only copies"; use `VICTORY_TRANSLATE_DUMP`-style output on a run, then
-   replace with `ClearUnorderedAccessView`/`CopyBufferRegion`.
+2. Clear/copy compute programs in the main scene (phases 62-80): recognized above (37 programs); replacement
+   waits for the dispatch log lines.
 3. Resolve for RT (`CS_RaytracingResolve`, `CS_ScreenProbes_ActivateRays`): left out without builder;
    behaviour, not a copy; out of scope.
 

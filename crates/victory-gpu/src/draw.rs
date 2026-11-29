@@ -28,6 +28,7 @@ mod bvh_self_copy;
 mod early_skip;
 mod fresh_bits;
 pub(crate) mod inline_packets;
+mod native_pass;
 mod pass_cap;
 mod sample_mask;
 
@@ -4115,6 +4116,7 @@ impl State {
         if self.bvh_self_copy_skips(p, whole) {
             return;
         }
+        native_pass::observe(p, [x, y, z]);
         let timed = timed.map(|began| crate::memory::builder_time(0, began));
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
