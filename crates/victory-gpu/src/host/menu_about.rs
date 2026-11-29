@@ -60,6 +60,11 @@ pub(super) fn item(var: &str) -> [&'static str; 3] {
             "FASTER. 1080P TO 1440P: DRAWN AT 1080P, SHOWN AT 1440P.",
             "WIDE PICTURES: 32:9 AND 21:9. APPLIES AT THE NEXT START.",
         ],
+        "VICTORY_WATER_LIGHT" => [
+            "THE WATER'S TILED LIGHT PASS. OFF LEAVES IT OUT ON CARDS",
+            "OF 32-LANE WAVES, WHERE IT DRAWS DARK BLOCKS. ON RUNS IT.",
+            "APPLIES AT THE NEXT START.",
+        ],
         "VICTORY_HDR" => [
             "HDR10 OUTPUT. NEEDS WINDOWS HDR ON. THE SWAP CHAIN'S",
             "FORMAT IS FIXED AT THE START: APPLIES AT THE NEXT START.",
@@ -274,8 +279,8 @@ pub(super) const SAVE_QUIT: [&str; 3] = [
 /// (pipelines not made yet, as on a fresh install); the next start has them.
 pub(super) const CLEAR: [&str; 3] = [
     "DELETES THE SHADERS AND PIPELINES MADE SO FAR, AT THE NEXT",
-    "START. THE FIRST START AFTER IT MAY MISS PARTS OF THE PICTURE:",
-    "START ONCE MORE. SAVES ARE KEPT.",
+    "START. THE FIRST START AFTER IT MAY MISS PARTS OF THE",
+    "PICTURE; START ONCE MORE. SAVES ARE KEPT.",
 ];
 /// The key lines of the keyboard's stand-in pad.
 pub(super) const KEY: [&str; 3] = [
