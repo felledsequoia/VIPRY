@@ -2023,6 +2023,10 @@ impl State {
                 StrideInBytes: v.stride,
             };
         }
+        #[cfg(feature = "diagnostics")]
+        for v in &views[..count] {
+            crate::bound_va::bound("vertex buffer", v.BufferLocation, u64::from(v.SizeInBytes));
+        }
         // SAFETY: an open list; the views name live host buffers.
         unsafe {
             if count > 0 {
@@ -2040,6 +2044,8 @@ impl State {
                 SizeInBytes: v.size.min(u32::try_from(shadow.left(v.address)).unwrap_or(u32::MAX)),
                 Format: DXGI_FORMAT(v.format as i32),
             };
+            #[cfg(feature = "diagnostics")]
+            crate::bound_va::bound("index buffer", view.BufferLocation, u64::from(view.SizeInBytes));
             // SAFETY: an open list; the view names a live host buffer.
             unsafe { l.IASetIndexBuffer(Some(&view)) };
         }
@@ -2326,6 +2332,8 @@ impl State {
                     let Some(&Root::View(address)) = self.roots_ref(compute).get(usize::from(slot))
                     else {
                         once!(slot, "a shader reads a root view the title did not set");
+                        #[cfg(feature = "diagnostics")]
+                        crate::bound_va::unbound(if srv { "root shader view (not set)" } else { "root constant buffer (not set)" }, u16::from(slot), self.pipeline as u64);
                         // A table left unset is undefined: a null view.
                         if tabled && !self.root_srv_table(list, None, param, compute, false) {
                             return false;
@@ -2345,6 +2353,8 @@ impl State {
                         continue;
                     }
                     let Some(mut gpu) = root_view(list, address, srv) else {
+                        #[cfg(feature = "diagnostics")]
+                        crate::bound_va::unbound(if srv { "root shader view (no host copy)" } else { "root constant buffer (no host copy)" }, u16::from(slot), self.pipeline as u64);
                         continue;
                     };
                     if biased {
@@ -2356,6 +2366,8 @@ impl State {
                             None,
                         ));
                     }
+                    #[cfg(feature = "diagnostics")]
+                    crate::bound_va::bound(if srv { "root shader view" } else { "root constant buffer" }, gpu, 0);
                     // SAFETY: an open list; the address is in live memory.
                     unsafe {
                         match (compute, srv) {

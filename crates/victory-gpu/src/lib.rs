@@ -60,6 +60,8 @@ pub mod frame;
 mod book;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod fault_va;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod bound_va;
 #[cfg(windows)]
 mod heap_marks;
 pub mod hdr;

@@ -90,7 +90,7 @@ pub(crate) fn log_at_loss() {
 }
 
 /// Whether `start`+`size` lies in the 2 MiB of an asked address.
-fn near(start: u64, size: u64) -> bool {
+pub(crate) fn near(start: u64, size: u64) -> bool {
     addresses().iter().any(|&va| {
         let region = va & !(REGION - 1);
         start < region + REGION && start.saturating_add(size) > region

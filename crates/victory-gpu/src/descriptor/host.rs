@@ -4006,6 +4006,8 @@ impl HostHeap {
             BufferLocation: gpu,
             SizeInBytes: constant_bytes(size),
         };
+        #[cfg(feature = "diagnostics")]
+        crate::bound_va::bound("constant buffer view (made per draw)", desc.BufferLocation, u64::from(desc.SizeInBytes));
         // SAFETY: a slot of our heap; the memory is the caller's.
         unsafe {
             host.device
@@ -5215,6 +5217,8 @@ fn make_twinned(
                 BufferLocation: gpu,
                 SizeInBytes: constant_bytes(size),
             };
+            #[cfg(feature = "diagnostics")]
+            crate::bound_va::bound("constant buffer view", desc.BufferLocation, u64::from(desc.SizeInBytes));
             // SAFETY: slots of our heap; the range lies in the host copy.
             unsafe {
                 device.CreateConstantBufferView(Some(&desc), at);

@@ -423,6 +423,11 @@ pub(crate) fn root(gpu: u64, bytes: u64) {
     }
 }
 
+/// Whether the book has something live at card address `gpu`.
+pub(crate) fn alive_at(gpu: u64) -> bool {
+    on() && with(|b| b.alive(gpu))
+}
+
 /// What a descriptor's 32 bytes name.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Names {

@@ -45,6 +45,8 @@ impl HostHeap {
             SizeInBytes: if gpu.is_multiple_of(256) { constant_bytes(size).min(((width - offset) & !255) as u32) } else { 0 },
         };
         let cbv = if cbv.SizeInBytes == 0 { D3D12_CONSTANT_BUFFER_VIEW_DESC::default() } else { cbv };
+        #[cfg(feature = "diagnostics")]
+        crate::bound_va::bound("constant buffer view (raw)", cbv.BufferLocation, u64::from(cbv.SizeInBytes));
         // SAFETY: slots of our heaps; the ranges lie in the live buffer (a
         // zero location makes a null constant buffer view).
         unsafe {
@@ -85,6 +87,8 @@ pub(super) fn constant_twinned(
         D3D12_CONSTANT_BUFFER_VIEW_DESC::default()
     };
     let bytes = u64::from(constant_bytes(size)).min(room) & !3;
+    #[cfg(feature = "diagnostics")]
+    crate::bound_va::bound("constant buffer view (twinned)", cbv.BufferLocation, u64::from(cbv.SizeInBytes));
     // SAFETY: slots of our heaps; the ranges lie in the live buffer.
     unsafe {
         host.device.CreateConstantBufferView(Some(&cbv), at);
