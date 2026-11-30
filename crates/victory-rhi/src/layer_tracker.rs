@@ -23,7 +23,7 @@ use super::tracker_model::{self as m, Flavor, Host, Range};
 use super::tracker_plan::{self as plan, Plan, R_FIELDS, REASON_NAMES, REASONS, R_ALIAS, R_OVERFLOW, R_POOL, R_STRAY, R_VIRTUAL};
 use super::tramp::{Jump, ShadowSite};
 use super::{Mode, Site, wrap};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::*};
 
 pub(super) static BASE: AtomicUsize = AtomicUsize::new(0);
@@ -79,11 +79,22 @@ struct Guarded<'a> {
     bad: usize,
     stray_at: usize,
     stray_len: usize,
+    /// Set by a read at an address no title object can have (a pointer of -1, null, a small offset from null).
+    /// The read gives 0 and the call is left to the title, which knows what such a field means.
+    wild: Cell<bool>,
 }
 
 impl Guarded<'_> {
+    fn get<T: Copy + Default>(&self, a: usize) -> T {
+        if !(0x1_0000..0x7FFF_FFFF_FFFF).contains(&a) || self.wild.get() {
+            self.wild.set(true);
+            return T::default();
+        }
+        plan::rd(a)
+    }
+
     fn put<const N: usize>(&mut self, a: usize, v: [u8; N]) {
-        if self.bad != 0 {
+        if self.bad != 0 || self.wild.get() {
             return;
         }
         if !self.plan.contains(a, N) {
@@ -102,16 +113,16 @@ impl Guarded<'_> {
 
 impl Host for Guarded<'_> {
     fn r8(&self, a: usize) -> u8 {
-        plan::rd(a)
+        self.get(a)
     }
     fn r16(&self, a: usize) -> u16 {
-        plan::rd(a)
+        self.get(a)
     }
     fn r32(&self, a: usize) -> u32 {
-        plan::rd(a)
+        self.get(a)
     }
     fn r64(&self, a: usize) -> u64 {
-        plan::rd(a)
+        self.get(a)
     }
     fn w8(&mut self, a: usize, v: u8) {
         self.put(a, [v])
@@ -191,8 +202,11 @@ fn attempt<R>(ctx: usize, tex: usize, model: impl FnOnce(&mut Guarded) -> R) -> 
             return Some(Err((why, None)));
         }
         plan.finish();
-        let mut g = Guarded { plan, undo, bad: 0, stray_at: 0, stray_len: 0 };
+        let mut g = Guarded { plan, undo, bad: 0, stray_at: 0, stray_len: 0, wild: Cell::new(false) };
         let r = model(&mut g);
+        if g.bad == 0 && g.wild.get() {
+            g.bad = plan::R_POINTER;
+        }
         if g.bad != 0 {
             rollback(g.undo);
             let (why, at, len) = (g.bad, g.stray_at, g.stray_len);
